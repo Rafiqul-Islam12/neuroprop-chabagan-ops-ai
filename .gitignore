@@ -4,7 +4,7 @@
 # secrets
 .env
 
-# generated data (Seed Shuffle output, local database)
+# generated data (local database, Control Panel settings, Seed Shuffle output)
 data/
 
 # python
@@ -15,9 +15,9 @@ __pycache__/
 venv/
 .ruff_cache/
 
-# node (UI arrives in S2)
+# node
 node_modules/
-.next/
+ui/dist/
 
 # editors / OS
 .vscode/
