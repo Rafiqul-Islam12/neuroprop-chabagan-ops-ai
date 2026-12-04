@@ -6,6 +6,7 @@
     python -m app.cli sli B --disable canary-route
     python -m app.cli all --reading corrected
     python -m app.cli shuffle            # new random seed, re-run A-H
+    python -m app.cli why A              # attribution, evidence, ruled out, severity
 """
 from __future__ import annotations
 
@@ -192,6 +193,52 @@ def cmd_all(args) -> int:
     return 1 if failures else 0
 
 
+def cmd_why(args) -> int:
+    """Attribute stage in the terminal: cause, evidence, ruled out, blast radius, severity."""
+    from core.attribution import attribute
+    from core.impact import blast_radius, severity
+    rep, cfg, eff, b = _report(args.scenario, args.reading, None, None, set())
+    a = attribute(b, eff, cfg.safety.get("emergency_pattern"))
+    imp = blast_radius(b, rep.sli.requests, a.as_dict(), rep.anomalies)
+    sev, why = severity(rep.burn, imp, a.as_dict(), rep.anomalies)
+    print(c(f"\nScenario {b.scenario}: {b.title}", BOLD), c(f"[reading={eff}]", DIM))
+    print(f"  failure mode : {a.failure_mode} - {a.failure_text}" + (f"  (upstream {a.upstream})" if a.upstream else ""))
+    if a.cause:
+        k = a.cause
+        print(c("  cause        : ", BOLD) + c(f"{k['object']}  {k['field']}  {k['previous_value']} -> {k['current_value']}  "
+                                             f"[{k['change_event']}]", LEAF))
+    else:
+        print(c("  cause        : declined - ", AMBER) + a.narrative)
+        print(c(f"  question     : {a.review_question}", AMBER))
+    for kind in ("metric", "log", "span"):
+        ids = ", ".join(e["id"] for e in a.evidence[kind]) or c("missing", AMBER)
+        print(f"  {kind + ' evidence':<13}: {ids}")
+    if a.distinguishing_metric:
+        d = a.distinguishing_metric
+        print(f"  distinguishing: {d['metric']} = {d['value']:g} ({d['role']})")
+    print(c("  ruled out:", BOLD))
+    for r in a.ruled_out:
+        print(c(f"    - {r}", DIM))
+    for x in a.contributing:
+        print(c(f"  contributing : {x['change']['object_ref']} {x['change']['field']} "
+                f"{x['change']['previous_value']} -> {x['change']['current_value']} ({x['why']})", DIM))
+    if a.ownership:
+        o = a.ownership
+        print(f"  owner        : {o.author} | human={o.is_human} | {o.age_minutes} min ago | "
+              f"emergency={o.declared_emergency}")
+    for ctl in a.controllers:
+        if ctl.get("self_heal"):
+            print(c(f"  controller   : {ctl['name']} self-heal on {ctl['path']} (evidence {', '.join(ctl['evidence'])})", AMBER))
+    print(f"  blast radius : {imp.scope} -> {', '.join(imp.services)}")
+    if imp.amplification:
+        am = imp.amplification
+        print(f"  amplification: part1 {am['part1_factor']:.2f}x | load {am['load_amplification']:.2f}x | "
+              f"{am['attempts_per_failed_request']:.1f} attempts per failed request")
+    tone = RED if sev == "SEV-1" else AMBER
+    print(c(f"  severity     : {sev}", tone) + f" - {why}\n")
+    return 0
+
+
 def cmd_shuffle(args) -> int:
     """Seed Shuffle: regenerate every fixture with a new seed and re-run A-H.
 
@@ -228,11 +275,14 @@ def main(argv=None) -> int:
     pa = sub.add_parser("all", help="run A-H against the organizer's acceptance cases")
     pa.add_argument("--reading", choices=["part1", "corrected"])
     pa.add_argument("--fixtures", help="a fixtures directory, e.g. one regenerated with another seed")
+    pw = sub.add_parser("why", help="attribution: cause, evidence, ruled out, blast radius, severity")
+    pw.add_argument("scenario")
+    pw.add_argument("--reading", choices=["part1", "corrected"])
     pz = sub.add_parser("shuffle", help="Seed Shuffle: regenerate the data with a new seed and re-check")
     pz.add_argument("--seed", type=int)
     args = p.parse_args(argv)
     try:
-        return {"load": cmd_load, "sli": cmd_sli, "all": cmd_all, "shuffle": cmd_shuffle}[args.cmd](args)
+        return {"load": cmd_load, "sli": cmd_sli, "all": cmd_all, "shuffle": cmd_shuffle, "why": cmd_why}[args.cmd](args)
     except (KeyError, ValueError) as exc:
         print(c(f"error: {exc}", RED), file=sys.stderr)
         return 2

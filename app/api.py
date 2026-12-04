@@ -207,8 +207,9 @@ class ReplayIn(BaseModel):
 @app.post("/scenarios/{scenario}/replay", tags=["observe"])
 def replay(scenario: str, body: ReplayIn):
     """Replay a fixture into the platform. Detection happens here, not at load."""
-    rep, _, eff, _ = _observe(scenario, body.reading, None, None, None)
-    return get_runtime().incidents.ingest_observation(rep, eff)
+    rep, cfg, eff, bundle = _observe(scenario, body.reading, None, None, None)
+    return get_runtime().incidents.ingest_observation(
+        rep, eff, bundle, cfg.safety.get("emergency_pattern"))
 
 
 # ---------------------------------------------------------------- incidents
@@ -247,6 +248,65 @@ def transition(incident_id: str, body: TransitionIn):
                                                   body.reason).as_dict()
     except KeyError as exc:
         raise _not_found("incident", incident_id) from exc
+
+
+class AttributionReviewIn(BaseModel):
+    decision: str = Field(..., pattern="^(confirm|reject|correct)$")
+    actor: str = "operator"
+    role: str = "sre"
+    note: str = ""
+    correction: Optional[dict] = None
+
+
+@app.post("/incidents/{incident_id}/attribution", tags=["incidents"])
+def review_attribution(incident_id: str, body: AttributionReviewIn):
+    """Confirm the platform's cause, reject it (back to review) or correct it.
+    Processing state (what the pipeline claimed) stays separate from this decision."""
+    try:
+        return get_runtime().incidents.review_attribution(
+            incident_id, body.decision, body.actor, body.role, body.note, body.correction).as_dict()
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+    except ValueError as exc:
+        raise ApiError(422, "INVALID_INPUT", str(exc), "check the correction fields") from exc
+
+
+class SeverityIn(BaseModel):
+    severity: str = Field(..., pattern="^(SEV-1|SEV-2|SEV-3|UNATTRIBUTED)$")
+    reason: str = Field(..., min_length=3)
+    actor: str = "operator"
+    role: str = "sre"
+
+
+@app.patch("/incidents/{incident_id}", tags=["incidents"])
+def change_severity(incident_id: str, body: SeverityIn):
+    """A human changes severity, with a reason that is kept in the history."""
+    rt = get_runtime()
+    try:
+        rt.incidents.get(incident_id)
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+    from core.events import DomainEvent
+    rt.store.append(DomainEvent(incident_id, "severity_changed", body.actor, body.role,
+                                rt.incidents.clock.now(), body.reason, {"severity": body.severity}))
+    return rt.incidents.get(incident_id).as_dict()
+
+
+@app.get("/incidents/{incident_id}/evidence/{evidence_id}", tags=["incidents"])
+def evidence(incident_id: str, evidence_id: str):
+    """Open the exact metric series, log line or span an attribution rests on."""
+    rt = get_runtime()
+    try:
+        inc = rt.incidents.get(incident_id)
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+    b = _bundle(inc.scenario, inc.reading)
+    for coll, kind in ((b.metrics, "metric"), (b.logs, "log"), (b.spans, "span"), (b.revisions, "revision")):
+        for item in coll:
+            if item.id == evidence_id:
+                d = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in item.__dict__.items()}
+                return {"kind": kind, "incident": incident_id, "item": d}
+    raise _not_found("evidence", evidence_id)
 
 
 class ClosureIn(BaseModel):
