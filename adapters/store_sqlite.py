@@ -32,6 +32,23 @@ CREATE TABLE IF NOT EXISTS counters (
     prefix TEXT PRIMARY KEY,
     value  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS idempotency (
+    key        TEXT PRIMARY KEY,
+    entity_id  TEXT NOT NULL,
+    status     TEXT NOT NULL,          -- pending | done
+    outcome    TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending',   -- pending | processing | done | failed
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    result     TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    claimed_by TEXT
+);
 """
 
 
@@ -95,6 +112,67 @@ class SqliteEventStore:
                 raise
         return f"{prefix}-{value:03d}"
 
+    # ---- idempotency registry (shared by every API instance) -------------
+    def idem_claim(self, key: str, entity_id: str) -> tuple[bool, dict | None]:
+        """Atomically claim a key. Returns (claimed, existing_record)."""
+        from datetime import datetime, timezone
+        with self._lock:
+            try:
+                self._conn.execute("INSERT INTO idempotency(key, entity_id, status, created_at) VALUES (?,?,?,?)",
+                                   (key, entity_id, "pending", datetime.now(timezone.utc).isoformat()))
+                return True, None
+            except sqlite3.IntegrityError:
+                row = self._conn.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+                return False, {**dict(row), "outcome": json.loads(row["outcome"])}
+
+    def idem_get(self, key: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+        return {**dict(row), "outcome": json.loads(row["outcome"])} if row else None
+
+    def idem_finish(self, key: str, outcome: dict) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE idempotency SET status='done', outcome=? WHERE key=?",
+                               (json.dumps(outcome, default=str), key))
+
+    def idem_release(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM idempotency WHERE key=? AND status='pending'", (key,))
+
+    # ---- transactional outbox (a worker drains it) ------------------------
+    def outbox_put(self, kind: str, payload: dict) -> int:
+        from datetime import datetime, timezone
+        with self._lock:
+            cur = self._conn.execute("INSERT INTO outbox(kind, payload, created_at) VALUES (?,?,?)",
+                                     (kind, json.dumps(payload, default=str), datetime.now(timezone.utc).isoformat()))
+            return cur.lastrowid
+
+    def outbox_claim(self, worker: str) -> dict | None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT * FROM outbox WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
+                if row is None:
+                    self._conn.execute("COMMIT")
+                    return None
+                self._conn.execute("UPDATE outbox SET status='processing', attempts=attempts+1, claimed_by=? "
+                                   "WHERE id=? AND status='pending'", (worker, row["id"]))
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return {**dict(row), "payload": json.loads(row["payload"])}
+
+    def outbox_finish(self, item_id: int, status: str, result: dict) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE outbox SET status=?, result=? WHERE id=?",
+                               (status, json.dumps(result, default=str), item_id))
+
+    def outbox_stats(self) -> dict:
+        with self._lock:
+            rows = self._conn.execute("SELECT status, COUNT(*) n FROM outbox GROUP BY status").fetchall()
+        return {r["status"]: r["n"] for r in rows}
+
     def ping(self) -> bool:
         try:
             with self._lock:
@@ -108,3 +186,5 @@ class SqliteEventStore:
         with self._lock:
             self._conn.execute("DELETE FROM events")
             self._conn.execute("DELETE FROM counters")
+            self._conn.execute("DELETE FROM idempotency")
+            self._conn.execute("DELETE FROM outbox")
