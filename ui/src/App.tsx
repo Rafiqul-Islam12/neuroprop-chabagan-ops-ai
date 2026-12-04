@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
-import { FlaskConical, LayoutDashboard, Leaf, Moon, ScrollText, Siren, SlidersHorizontal, Sun } from "lucide-react";
+import { FlaskConical, Hand, LayoutDashboard, Leaf, Moon, ScrollText, Siren, SlidersHorizontal, Sun } from "lucide-react";
 import { api } from "./api";
 import { cx } from "./components/ui";
 import CommandCenter from "./pages/CommandCenter";
@@ -9,6 +9,7 @@ import Incidents from "./pages/Incidents";
 import IncidentDetail from "./pages/IncidentDetail";
 import ControlPanel from "./pages/ControlPanel";
 import AuditLog from "./pages/AuditLog";
+import Approvals from "./pages/Approvals";
 
 export const ROLES = [
   { id: "sre", label: "SRE on call", actor: "sre-demo" },
@@ -32,6 +33,7 @@ const NAV = [
   { to: "/", label: "Command center", icon: LayoutDashboard, end: true },
   { to: "/scenarios/A", label: "Observe lab", icon: FlaskConical },
   { to: "/incidents", label: "Incidents", icon: Siren },
+  { to: "/approvals", label: "Approvals", icon: Hand },
   { to: "/control", label: "Control panel", icon: SlidersHorizontal },
   { to: "/audit", label: "Audit log", icon: ScrollText },
 ];
@@ -113,6 +115,7 @@ export default function App() {
               <Route path="/incidents/:id" element={<IncidentDetail />} />
               <Route path="/control" element={<ControlPanel />} />
               <Route path="/audit" element={<AuditLog />} />
+              <Route path="/approvals" element={<Approvals />} />
               <Route path="*" element={<CommandCenter />} />
             </Routes>
           </main>

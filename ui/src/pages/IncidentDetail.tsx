@@ -5,6 +5,7 @@ import { api, ApiErr, bst, burnX, num, pct, post } from "../api";
 import { ActorBadge, Badge, Button, Card, cx, ErrorBox, Loading, OkBox, SeverityBadge, Spinner, StatusBadge } from "../components/ui";
 import { useApp } from "../App";
 import { AttributionCard, ImpactCard, OwnershipCard, ReviewPanel } from "../components/attribution";
+import { DecidePanel } from "../components/decide";
 
 const ALL = ["DETECTED", "ATTRIBUTING", "ATTRIBUTED", "NEEDS_REVIEW", "PLANNING", "AWAITING_APPROVAL", "EXECUTING", "VERIFYING", "RESOLVED", "ESCALATED"];
 
@@ -19,6 +20,15 @@ const EVENT_LABEL: Record<string, string> = {
   recovery_verified: "Recovery verified",
   config_changed: "Configuration changed",
   cause_attributed: "Cause attributed",
+  plan_proposed: "Plan proposed",
+  approval_requested: "Approval requested",
+  approval_granted: "Approval granted",
+  approval_rejected: "Approval rejected",
+  action_executed: "Action executed",
+  action_replayed: "Action replayed",
+  action_refused: "Action refused",
+  verification_failed: "Verification failed",
+  incident_escalated: "Incident escalated",
   cause_declined: "Attribution declined",
   blast_radius_measured: "Blast radius measured",
   attribution_confirmed: "Attribution confirmed",
@@ -98,7 +108,7 @@ export default function IncidentDetail() {
         </div>
       </div>
 
-      <Card title="Where this incident is" subtitle="Observe → Attribute → Decide → Remediate → Verify. Attribution, plans and actions arrive in the next steps.">
+      <Card title="Where this incident is" subtitle="Observe → Attribute → Decide → Remediate → Verify. Every status below is rebuilt from the decision history.">
         <Pipeline status={inc.status} pipeline={inc.pipeline} />
       </Card>
 
@@ -117,6 +127,8 @@ export default function IncidentDetail() {
       </div>
       <ImpactCard inc={inc} />
 
+      <DecidePanel inc={inc} role={role} refreshKey={refreshKey} onChange={(x) => { setInc(x); bump(); }} />
+
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title="Indicator at detection">
           <div className="space-y-2 text-sm">
@@ -133,7 +145,7 @@ export default function IncidentDetail() {
           <SeverityBadge sev={inc.severity} />
           <p className="mt-2 text-sm text-muted">{inc.severity_reason}</p>
         </Card>
-        <Card title="Lifecycle controls" subtitle="Every move goes through the state machine. Try an invalid one: it is refused and recorded.">
+        <Card title="Manual lifecycle (advanced)" subtitle="Every move goes through the state machine. Try an invalid one: it is refused and recorded.">
           <div className="space-y-2">
             <select value={target} onChange={(e) => setTarget(e.target.value)} className="w-full rounded-md border border-line bg-surface2 px-2 py-1.5 text-sm">
               {ALL.map((s) => <option key={s} value={s}>{s}</option>)}
