@@ -161,7 +161,7 @@ export default function ScenarioView() {
             {data.continue_chain ? <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber" /> : <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-leaf" />}
             <div>
               <b>{data.continue_chain ? "Continue to attribution." : "The chain ends at Observe."}</b>{" "}
-              {data.continue_chain ? (burn.pages ? `Paging on tier ${burn.fired_tiers.join(", ")}.` : "Burning, but no tier pages yet.") : data.stop_reason}
+              {data.continue_chain ? (burn.pages ? `Paging on tier ${burn.fired_tiers.join(", ")}.` : burn.tickets ? "A ticket tier fires; no page." : data.anomalies?.length ? "The indicator is fine, but part of the traffic is unhealthy (second lens below)." : "Burning, but no tier pages yet.") : data.stop_reason}
             </div>
           </div>
         </Card>
@@ -237,7 +237,7 @@ export default function ScenarioView() {
                   <td className="font-mono">≥ {t.factor}×</td>
                   <td><span className={cx("inline-block min-w-[86px] rounded border px-2 py-0.5 font-mono", heat(t.long.burn, t.factor))}>{burnX(t.long.burn)}</span>{!t.long.covered_by_data && <span className="ml-1 text-[11px] text-faint">assumed</span>}</td>
                   <td><span className={cx("inline-block min-w-[86px] rounded border px-2 py-0.5 font-mono", heat(t.short.burn, t.factor))}>{burnX(t.short.burn)}</span></td>
-                  <td>{t.fires ? <Badge tone="coral">fires</Badge> : <Badge tone="green">quiet</Badge>}</td>
+                  <td>{t.fires ? <Badge tone={t.action === "page" ? "coral" : "amber"}>fires · {t.action}</Badge> : <Badge tone="green">quiet</Badge>}</td>
                 </tr>
               ))}
             </tbody>
@@ -249,6 +249,18 @@ export default function ScenarioView() {
           {burn.seconds_to_page != null && <span className="text-amber">If the rate holds, a tier pages in about {burn.seconds_to_page} s</span>}
         </div>
       </Card>
+
+      {/* Second lens: excluded or partial traffic that is still unhealthy */}
+      {data.anomalies?.length > 0 && (
+        <Card title="Second lens: excluded traffic is not forgotten" subtitle="The SLO ignores these on purpose, but they are real users or real replicas, so the platform still watches them.">
+          <ul className="space-y-1.5 text-sm">
+            {data.anomalies.map((a: any) => (
+              <li key={a.kind + a.scope} className="flex gap-2"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber" />
+                <span><b>{a.scope}</b>: <span className="text-muted">{a.detail}</span></span></li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       {/* Notes and errata */}
       {(data.notes?.length > 0) && (

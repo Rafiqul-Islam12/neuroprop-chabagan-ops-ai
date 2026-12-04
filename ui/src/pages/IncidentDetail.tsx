@@ -4,6 +4,7 @@ import { ArrowLeft, Check, CircleDot, Lock, ShieldX } from "lucide-react";
 import { api, ApiErr, bst, burnX, num, pct, post } from "../api";
 import { ActorBadge, Badge, Button, Card, cx, ErrorBox, Loading, OkBox, SeverityBadge, Spinner, StatusBadge } from "../components/ui";
 import { useApp } from "../App";
+import { AttributionCard, ImpactCard, OwnershipCard, ReviewPanel } from "../components/attribution";
 
 const ALL = ["DETECTED", "ATTRIBUTING", "ATTRIBUTED", "NEEDS_REVIEW", "PLANNING", "AWAITING_APPROVAL", "EXECUTING", "VERIFYING", "RESOLVED", "ESCALATED"];
 
@@ -17,6 +18,11 @@ const EVENT_LABEL: Record<string, string> = {
   incident_resolved: "Incident closed",
   recovery_verified: "Recovery verified",
   config_changed: "Configuration changed",
+  cause_attributed: "Cause attributed",
+  cause_declined: "Attribution declined",
+  blast_radius_measured: "Blast radius measured",
+  attribution_confirmed: "Attribution confirmed",
+  attribution_corrected: "Attribution corrected",
 };
 
 function Pipeline({ status, pipeline }: { status: string; pipeline: string[] }) {
@@ -95,6 +101,21 @@ export default function IncidentDetail() {
       <Card title="Where this incident is" subtitle="Observe → Attribute → Decide → Remediate → Verify. Attribution, plans and actions arrive in the next steps.">
         <Pipeline status={inc.status} pipeline={inc.pipeline} />
       </Card>
+
+      {inc.anomalies?.length > 0 && !inc.impact && (
+        <Card title="Anomalies seen at detection">{inc.anomalies.map((a: any) => <div key={a.kind + a.scope} className="text-sm text-muted">• {a.detail}</div>)}</Card>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="space-y-4 lg:col-span-2">
+          <AttributionCard inc={inc} />
+        </div>
+        <div className="space-y-4">
+          <ReviewPanel inc={inc} role={role} onDone={(x) => { setInc(x); setOk("Review recorded."); bump(); }} />
+          <OwnershipCard inc={inc} />
+        </div>
+      </div>
+      <ImpactCard inc={inc} />
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title="Indicator at detection">
