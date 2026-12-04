@@ -1,6 +1,6 @@
 # Apply a new step zip safely (team NeuroProp).
 # Usage, from the project folder:   powershell -ExecutionPolicy Bypass -File .\update.ps1 C:\path\to\NeuroProp_Sx.zip
-# Keeps .git, .venv, .env, data and ui\node_modules; replaces everything else with the zip's content.
+# Keeps .git, .venv, .env, data, ui\node_modules, ui\package-lock.json and ui\.vite; replaces everything else with the zip's content.
 param([Parameter(Mandatory = $true)][string]$Zip)
 
 $ErrorActionPreference = "Stop"
