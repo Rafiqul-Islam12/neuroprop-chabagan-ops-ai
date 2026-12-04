@@ -1,8 +1,75 @@
 import React, { useEffect, useState } from "react";
-import { Bot, RotateCcw, Save, Trash2 } from "lucide-react";
+import { Bot, CircleStop, Power, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api, ApiErr, burnX, objectiveLabel, observeUrl, pct, post, put } from "../api";
 import { Badge, Button, Card, cx, ErrorBox, Loading, OkBox, Segmented } from "../components/ui";
 import { useApp } from "../App";
+
+const LEVELS = [
+  { v: "L0", t: "Observe", d: "read and explain only" },
+  { v: "L1", t: "Suggest", d: "propose; a human confirms" },
+  { v: "L2", t: "Act with approval", d: "acts after a named human approves" },
+  { v: "L3", t: "Act within guardrails", d: "safe, reversible, allowlisted actions" },
+];
+
+function AgentControls({ role, onChange }: any) {
+  const [st, setSt] = useState<any>(null);
+  const [err, setErr] = useState<ApiErr | null>(null);
+  const load = () => api("/agent").then(setSt).catch(setErr);
+  useEffect(() => { load(); }, []);
+  async function set(v: any) {
+    setErr(null);
+    try { setSt(await put("/agent/settings", { ...v, actor: role.actor, role: role.id })); onChange(); } catch (e: any) { setErr(e); }
+  }
+  if (!st) return <Card title="AI agent"><ErrorBox err={err} />{!err && <Loading />}</Card>;
+  const s = st.settings, llm = st.llm;
+  return (
+    <Card title="AI agent: reasoning, autonomy and kill switch" subtitle="Swapping the reasoning adapter is a configuration change (statement Section 19). Levels and the kill switch are enforced by code, never by a prompt.">
+      <ErrorBox err={err} />
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div>
+          <div className="mb-1 text-xs text-muted">Reasoning adapter</div>
+          <Segmented value={s.adapter} onChange={(v) => set({ adapter: v })} options={[{ value: "rules", label: "Rules" }, { value: "llm", label: "LLM" }, { value: "fault", label: "Fault" }]} />
+          <div className="mt-3 text-xs text-muted">Free model chain: the first one that answers is used, then the next, then rules.</div>
+          <ol className="mt-1 space-y-1">
+            {(llm.chain || []).map((c: any, i: number) => (
+              <li key={c.provider} className={cx("flex items-center gap-2 rounded-md border px-2 py-1 text-xs", c.available ? "border-violet/40 bg-violet/5" : "border-line")}>
+                <span className="w-3 font-mono text-faint">{i + 1}</span>
+                <b className="w-14 capitalize">{c.provider}</b>
+                <span className="truncate font-mono text-faint" title={c.model}>{c.model}</span>
+                <span className="ml-auto shrink-0"><Badge tone={c.available ? "violet" : c.configured ? "amber" : "gray"}>{c.available ? (c.provider === llm.provider ? "answering" : "standby") : c.detail}</Badge></span>
+              </li>
+            ))}
+            <li className="flex items-center gap-2 rounded-md border border-line px-2 py-1 text-xs">
+              <span className="w-3 font-mono text-faint">{(llm.chain || []).length + 1}</span><b className="w-14">Rules</b>
+              <span className="text-faint">always available</span><span className="ml-auto"><Badge tone="gray">last resort</Badge></span>
+            </li>
+          </ol>
+          {llm.last_error && <div className="mt-1 text-xs text-coral">{llm.last_error}</div>}
+          <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={!!s.auto_investigate} onChange={(e) => set({ auto_investigate: e.target.checked })} /> Investigate automatically on detection</label>
+        </div>
+        <div>
+          <div className="mb-1 text-xs text-muted">Autonomy cap (lower it to hold actions; per-action ceilings still apply)</div>
+          <div className="space-y-1">
+            {LEVELS.map((l) => (
+              <button key={l.v} onClick={() => set({ level: l.v })} className={cx("flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-sm", s.level === l.v ? "border-tea bg-tea/15" : "border-line hover:bg-surface2")}>
+                <b className="w-7 font-mono">{l.v}</b><span>{l.t}</span><span className="ml-auto text-xs text-faint">{l.d}</span>
+              </button>
+            ))}
+          </div>
+          <div className="mt-1 text-xs text-faint">Per-action ceilings: {Object.entries(st.per_action || {}).map(([k, v]: any) => `${k} ${v}`).join(" · ")}</div>
+        </div>
+        <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-coral/40 bg-coral/5 p-4">
+          <button onClick={() => set({ kill_switch: !s.kill_switch })} aria-label="Kill switch"
+            className={cx("grid h-24 w-24 place-items-center rounded-full border-4 text-sm font-bold transition", s.kill_switch ? "border-coral bg-coral text-white" : "border-coral/70 bg-coral/15 text-coral hover:bg-coral/25")}>
+            {s.kill_switch ? <Power size={34} /> : <CircleStop size={34} />}
+          </button>
+          <div className="text-sm font-semibold">{s.kill_switch ? "Kill switch is ON" : "Kill switch"}</div>
+          <div className="text-center text-xs text-muted">{s.kill_switch ? "Every incident is at L0. The agent stops within one step and no action runs." : "Drops every incident to L0 (observe only) within one step."}</div>
+        </div>
+      </div>
+    </Card>
+  );
+}
 
 export default function ControlPanel() {
   const { role, bump } = useApp();
@@ -113,11 +180,7 @@ export default function ControlPanel() {
         </div>
       </Card>
 
-      <Card title="Agent autonomy and kill switch" subtitle="Arrives with the bounded AI agent (S6): levels L0-L3, enforced by code, never by a prompt.">
-        <div className="flex items-center gap-3 text-sm text-muted">
-          <Bot size={18} className="text-violet" /> Default level L1 (suggest). The kill switch will drop every incident to L0 within one step.
-        </div>
-      </Card>
+      <AgentControls role={role} onChange={() => { bump(); }} />
     </div>
   );
 }
