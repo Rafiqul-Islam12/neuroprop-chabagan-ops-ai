@@ -1,0 +1,7 @@
+# Which adapter plugs into each port (statement Section 19).
+# Change a value here and restart: the same incident runs through another adapter.
+telemetry: fixture        # fixture | live (live arrives in S8)
+fixtures_dir: fixtures
+reasoning: rules          # rules | llm | fault (S6)
+remediation: simulated    # simulated | git_pr (S7)
+audit_store: memory       # memory | postgres (S2)

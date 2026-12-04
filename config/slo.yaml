@@ -1,0 +1,64 @@
+# CHA-BAGAN OPS AI - SLO configuration (R1: these values live here, not in code).
+# Change the objective, a window or an exclusion and run the analysis again:
+# everything recomputes from the stored telemetry, with no re-ingest.
+
+services:
+  payments-api:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999          # 99.9%
+    window_days: 30
+    budgeting_method: occurrences   # occurrences | timeslices (timeslices arrives with R8)
+
+# Which data reading to use by default (statement Section 17):
+#   part1      fixtures/ as written in Part I
+#   corrected  fixtures/corrected/ (Section 17 errata; Part II checks use this)
+reading: part1
+
+# Windows longer than the data window need an assumption (Section 17 item 5):
+#   sustained    the observed error rate held for the whole window (Part I reading)
+#   clean_prior  traffic before the data window was healthy (corrected reading)
+# Left empty, it follows the reading: part1 -> sustained, corrected -> clean_prior.
+long_window_fill:
+
+# R1 exclusions. Order matters: a request removed by an earlier rule is not
+# counted again by a later one. "match" works on request observations; "metric"
+# tells the metric path which label carries the same population.
+exclusions:
+  - id: canary-route
+    enabled: true
+    description: Traffic matched by an active canary route
+    match: { is_canary: true }
+    metric: { label: rollout, value: canary }
+  - id: mesh-local-rate-limit
+    enabled: true
+    description: Requests the mesh's local rate limiter rejected before the application saw them (429)
+    match: { mesh_rejected: true }
+    metric: { label: status, value: "429", counts_in_total: true }
+  - id: retried-attempt
+    enabled: true
+    description: Retried attempts of a request that already counts as failed
+    match: { attempt_number_gt: 1 }
+    metric: {}                # edge counters already count requests, not attempts
+
+# Section 5, R1: the four fixed tiers. Long AND short window must both burn.
+# Part I treats all four tiers as paging (FAQ).
+burn_rate_ladder:
+  - { tier: 1, long: 1h, short: 5m,  factor: 14.4, action: page }
+  - { tier: 2, long: 6h, short: 30m, factor: 6,    action: page }
+  - { tier: 3, long: 1d, short: 2h,  factor: 3,    action: page }
+  - { tier: 4, long: 3d, short: 6h,  factor: 1,    action: page }
+
+metric_names:
+  requests_total: http_requests_total
+  requests_errors: http_requests_errors_total
+
+safety:
+  human_change_hold_minutes: 30
+  emergency_pattern: "^EMERGENCY-"
+  self_heal_controllers:
+    - { name: argocd, path: infra/mesh, self_heal: true }
+
+timezone:
+  store: UTC
+  display: "+06:00"           # Bangladesh Standard Time
