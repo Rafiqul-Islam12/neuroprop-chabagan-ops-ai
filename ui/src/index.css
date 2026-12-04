@@ -1,0 +1,55 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Tea-garden palette (RGB triplets so Tailwind can add opacity). */
+:root {
+  --canvas: 245 248 241;      /* tea cream */
+  --surface: 255 255 255;
+  --surface2: 236 242 231;
+  --line: 212 224 205;
+  --ink: 16 36 26;
+  --muted: 70 96 81;
+  --faint: 108 133 118;
+  --tea: 31 122 71;           /* cha pata */
+  --leaf: 86 134 20;          /* kolapata */
+  --bud: 40 98 28;            /* kochi kuri, darker for light mode text */
+  --amber: 160 100 10;        /* cha liquor */
+  --coral: 196 59 48;
+  --violet: 109 74 214;
+  --sky: 26 116 168;
+  --on-tea: 255 255 255;
+}
+
+.dark {
+  --canvas: 12 26 19;         /* night garden #0C1A13 */
+  --surface: 18 38 28;        /* tea shade #12261C */
+  --surface2: 24 51 36;       /* #183324 */
+  --line: 36 72 58;           /* #24483A */
+  --ink: 233 244 236;         /* #E9F4EC */
+  --muted: 168 195 178;       /* #A8C3B2 */
+  --faint: 126 156 138;       /* #7E9C8A */
+  --tea: 47 158 95;           /* #2F9E5F */
+  --leaf: 156 203 59;         /* #9CCB3B */
+  --bud: 207 232 160;         /* #CFE8A0 */
+  --amber: 227 163 59;        /* #E3A33B */
+  --coral: 240 106 93;        /* #F06A5D */
+  --violet: 167 139 250;      /* #A78BFA */
+  --sky: 90 176 224;          /* #5AB0E0 */
+  --on-tea: 4 19 10;          /* dark text on the green button */
+}
+
+html, body, #root { height: 100%; }
+html, body { background: rgb(var(--canvas)); color: rgb(var(--ink)); }
+body { font-feature-settings: "tnum" 1; }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgb(var(--line)); border-radius: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+input[type="range"] { accent-color: rgb(var(--tea)); }
+
+@keyframes leaf-pulse { 0%, 100% { opacity: .55 } 50% { opacity: 1 } }
+.leaf-pulse { animation: leaf-pulse 1.6s ease-in-out infinite; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+.rise { animation: rise .35s ease-out both; }
