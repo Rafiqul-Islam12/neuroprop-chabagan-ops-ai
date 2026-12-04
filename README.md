@@ -1,166 +1,110 @@
-# CHA-BAGAN OPS AI
+# Cha-bagan Ops AI
 
-**An agentic AI incident commander for a service mesh.** Team **NeuroProp** (Comilla University), AI Builders Hackathon 2026 Grand Finale.
+**Agentic AI incident commander for Kolapata Pay's service mesh** · AI Builders Hackathon 2026 · Team NeuroProp (Comilla University)
 
-> In a Sylhet tea garden the *sardar* runs the daily work, but the owner makes the big decisions. This platform does the same: a bounded AI agent operates inside code-enforced guardrails, and humans own every decision that matters.
+Collect → Observe → Correlate → Attribute → Decide → Remediate → Verify → Learn, run by a bounded AI agent under human control.
 
-`Collect → Observe → Correlate → Attribute → Decide → Remediate → Verify → Learn`
+* Measures the user-visible SLI honestly (exclusions explained, two independent paths, four burn tiers over 72 h).
+* Attributes the failure to the exact object, field and change **by mechanism**, ranking candidates from Git, GitOps, Kubernetes audit and feature flags.
+* Remediates through **Git as a Saga** (field-level revert PR, human approval + CI, merge, sync, verify, compensations), never fighting the GitOps controller.
+* Proves it: cause removed vs symptom resolved, with the R8 evaluator and a hold period.
+* The AI reads logs, judges intent, investigates with typed tools and explains; **rules decide the arithmetic and every safety guard; humans approve, edit, take over or stop it.**
 
-Kolapata Pay and every service, person and record here are fictional (from the challenge statement).
+## Run it locally (no Docker, no deployment)
 
----
+Needs Python 3.11+, Node 18+ and Git. Optional: a free Groq or Gemini key, or Ollama.
+
+```
+python -m venv .venv
+.venv\Scripts\activate            # Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+cd ui && npm install && cd ..
+copy .env.example .env             # Linux/macOS: cp .env.example .env
+```
+
+**Full platform (R17: two API instances, balancer, separate worker, UI):**
+```
+python run_local.py
+```
+Open http://localhost:5173. Balancer status: http://localhost:8080/lb/status. Ctrl+C stops everything.
+
+**Simple mode (one API):**
+```
+uvicorn app.api:app --reload --port 8000
+cd ui && npm run dev
+```
+
+Tests: `python -m pytest -q` (102 tests: architecture, SLI, lifecycle, attribution, remediation, agent, Part II, API).
 
 ## Status
 
-| Step | Scope | State |
+| Step | Scope | Label |
 |---|---|---|
-| S0 | Hexagonal skeleton, configuration, fixture loader, architecture test | implemented |
-| S1 | R1: honest SLI with visible exclusions, two independent paths, multi-window burn ladder, error budget, Seed Shuffle | implemented, tested |
-| S2 | HTTP API, event-sourced history (SQLite), incident State machine, persisted configuration, web UI (command center, observe lab, incidents, control panel, audit log) | implemented, tested |
-| S3 | R2 attribution by mechanism with evidence, ruled-out alternatives and honest decline; R3 blast radius, retry amplification, severity; second lens on excluded traffic; human confirm, reject or correct | implemented, tested |
-| S4 | R4-R6: recovery ladder, eight-guard safety chain, approvals with roles, idempotent actions through a transactional outbox and worker, simulated cluster, verification over a hold period, closure with budget, escalation with an evidence bundle | implemented (cluster and recovery simulated), tested |
-| S5-S9 | scenario lab, agent, guardrails, Part II | proposed (in progress) |
+| R1-R6 | SLI, attribution, blast radius, ladder, idempotent actions, verification, closure | implemented (cluster simulated) |
+| R7 | OpenTelemetry pipeline, injected faults, Collector outage in degraded mode | simulated in-process; real Collector config in `stack/` |
+| R8 | 72 h evaluator: 4 tiers, counter resets, scrape gaps, latency and per-merchant SLIs, low-traffic guard, Occurrences vs Timeslices, OpenSLO + Prometheus export | implemented |
+| R9 | Evidence by query (PromQL, LogQL, TraceQL strings), trace / log / label joins, orphan CLIENT spans, gaps, bounded query load | implemented |
+| R10 | flags × reporter, four change sources, ranking by mechanism, author / merger / bot / service account | implemented |
+| R11 | Git saga on a real local repository with compensations | implemented |
+| R12 | cause removed vs symptom resolved, held load-shedding (scenario M) | implemented |
+| R13 | own spans (request, stage, tool, LLM call), own SLO, dead-man's switch, three alerts | implemented |
+| R14 | calibration, post-incident review, operator corrections reused | implemented |
+| R15 | bounded agent, typed tools, trajectory, L0-L3, take over, kill switch, critic | implemented |
+| R16 | five guardrail layers, scenarios Q and R | implemented |
+| R17 | two API instances behind nginx or `tools/lb.py`, separate worker, shared store | implemented |
 
-Evidence labels follow statement Section 14D: *implemented*, *simulated*, *measured*, *proposed*.
+Scenario lab result in the sandbox: **28 / 28** (A-H, I-Q, 10 variants, R). See `docs/EVIDENCE.md`.
 
-## Run the platform (API + web UI)
+## Where to see each requirement in the UI
 
-Two terminals, from the project folder:
+Home lists R1-R17 with links. **Judge tour** walks through every "judges should be able to see" item in checkpoint order.
 
-```bash
-# terminal 1: API on http://localhost:8000 (Swagger at /docs)
-python -m venv .venv
-.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.api:app --reload --port 8000
-
-# optional: a separate worker (start the API with WORKER_MODE=external)
-python -m worker.run
-
-# terminal 2: web UI on http://localhost:5173
-cd ui
-npm install
-npm run dev
-```
-
-Data lives in `data/platform.db` (SQLite, WAL mode) and survives refresh and restart. Reset it from the Control panel ("Reset demo data") or with `POST /admin/reset`.
-
-**Demo roles:** pick *SRE on call*, *Platform engineer*, *Service owner* or *Engineering manager* in the top bar; every human decision is recorded with that actor and role.
-
-## Command line (S0-S1, Python only)
-
-Requires Python 3.11+ (3.10 works). No database or Docker is needed yet.
-
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate      macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-
-python -m app.cli load A                     # what a scenario fixture holds
-python -m app.cli sli A                      # honest SLI, exclusions, both paths, burn ladder, budget
-python -m app.cli sli B                      # canary: naive 14.2% vs honest 0.7%
-python -m app.cli sli B --reading corrected  # Section 17 reading: 0.07%, 0.7x
-python -m app.cli sli A --objective 0.99     # change the objective, same stored data
-python -m app.cli sli C --disable mesh-local-rate-limit   # see the consequence of a rule
-python -m app.cli all                        # A-H against the organizer's acceptance cases
-python -m app.cli shuffle                    # Seed Shuffle: new random data, same answers
-python -m app.cli why A                      # cause, evidence, ruled out, blast radius, severity
-pytest                                       # core, lifecycle and API tests
-```
-
-## How R1 is met
-
-* **The indicator is computed, not copied.** Every request observation at the edge is read, and the exclusion rules from `config/slo.yaml` are applied in order (Strategy + Specification). Each rule explains itself, for example `removed 4,080 requests: is_canary = true`, and the platform shows the indicator it would report without that rule.
-* **Two independent paths.** The same indicator is computed from the request observations and from the labelled metric counters (`rollout=canary`, `status=429`). The platform shows whether they agree.
-* **Multi-window, multi-burn-rate ladder.** Four fixed tiers (1h/5m at 14.4x, 6h/30m at 6x, 1d/2h at 3x, 3d/6h at 1x); a tier fires only when its long and short windows both burn. The single-window burn is shown beside it.
-* **Configuration, not constants.** Objective, budget window, ladder, exclusions and the long-window assumption live in `config/slo.yaml`. Changing the objective recomputes from the same stored data with no re-ingest (`--objective` shows it from the command line).
-
-### Readings and assumptions we state (statement Section 17)
-
-| Topic | `part1` reading | `corrected` reading |
-|---|---|---|
-| Data | `fixtures/` | `fixtures/corrected/` |
-| Scenario B edge error rate | 181 / 25,920 = 0.70% (7x) | 18 / 25,758 = 0.07% (0.7x) |
-| Windows longer than the 5-minute fixture | **sustained**: the observed rate held | **clean prior**: the same traffic before the window, no errors |
-| Scenario A, tier 1 (1h) | 142x, pages | 11.8x, does not page yet; projected to page in about 66 s if the rate holds |
-
-The default reading is set in `config/slo.yaml` (`reading:`) and can be overridden per run with `--reading`.
-
-Under the `part1` reading, scenario B's 7x burn clears the slower tiers (6x, 3x, 1x), so the platform pages on tier 2 and says why: a 7x burn would empty the 30-day budget in about 4.3 days. Part I's text calls 0.7% "inside a 99.9% objective"; Section 17 item 1 corrects this, and the platform follows the arithmetic rather than the sentence.
-
-## Architecture (hexagonal, statement Section 19)
-
-```
-core/        domain only: models, SLI engine, exclusions, burn ladder, ports   (stdlib only)
-adapters/    plugs for the ports: fixture telemetry, SQLite event store, clock; live telemetry, LLM, Git later
-app/         configuration, wiring (runtime.py), HTTP API (api.py), command line (cli.py)
-ui/          React + Vite + Tailwind web UI (tea-garden theme, light and dark)
-config/      slo.yaml, agent.yaml, adapters.yaml
-fixtures/    organizer fixtures (copied from LotifurShabbir/pset_final)
-tools/       organizer fixture generator and checker
-stack/       organizer telemetry stack (Part II)
-tests/       architecture test, R1 unit tests, acceptance cases, new-seed test
-```
-
-`tests/test_architecture.py` fails the build if anything in `core/` imports a module that is not in the standard library.
-
-## How R2 and R3 are met (Attribute stage)
-
-**Attribution by mechanism, not recency** (`core/signals.py`, `core/attribution.py`).
-
-1. Metrics, unstructured proxy logs and trace spans are read into typed evidence by their Envoy response flag: `UO` pool overflow, `UH` no healthy upstream, `UT` deadline (504), `URX` retries exhausted, `RL` local rate limit (429), `UC` connection termination, and *genuine* errors seen by both reporters. The constrained upstream comes from the CLIENT span and the cluster name, matched exactly (`fx-rates-service` is never `fx-rates-cache`).
-2. Only changes whose field can produce that failure mode and that target the constrained upstream are candidates (a pool limit for `UO`, a token bucket for `RL`, a canary subset for genuine canary errors). Lowering a limit counts for it; raising one counts against it. A later change to the same field supersedes an earlier one, which is ruled out with that reason.
-3. The cause names object, field, old value, new value and the change event, with metric, log and span evidence that each open from the UI. At least one alternative is ruled out, each with the evidence that rules it out, including the reflex move from the story: restarting or scaling `payments-api`.
-4. If the evidence does not support a specific object, field and value, the platform declines, says what is missing and asks the operator one specific question (scenario D: `ledger-service` returns genuine 503s and no change explains them; the retry change is shown as contributing, not causing).
-5. A generated attribution is not a confirmed one: a human confirms, rejects (with a reason) or corrects it. Corrections are stored for reuse (R14).
-
-**Blast radius, amplification and severity** (`core/impact.py`). Scope is `edge`, `subset:canary`, `pod` or `edge-limiter`, never widened to services that only share a namespace or team. Internal (per-attempt) and user-visible error rates are shown side by side; retry amplification is reported both ways (Part I: internal ÷ user-visible = 3; Section 17: 3 attempts per failed request, load amplification 1.08x), and the budget is charged on user-visible requests only. Severity follows an explainable rule: a declined cause is `UNATTRIBUTED`; a pod or canary subset is `SEV-2`; a page tier, or a fast burn projected to page within five minutes, is `SEV-1`; a ticket tier or slower burn is `SEV-2`; otherwise `SEV-3`. Report count never sets severity.
-
-**Second lens.** Excluding canary and rate-limited traffic keeps the page decision honest, but those are still real users (Section 17 item 9). Canary health, shed rate and replica health are watched as anomalies, so scenario B (corrected) raises a SEV-2 canary incident while the SLO stays inside its objective, and scenario E raises a SEV-2 for the one crashed pod.
-
-**Tiers 3-4 raise tickets, not pages** (Section 17 item 11; the FAQ accepts this as long as every firing tier is a visible, recorded decision).
-
-## How R4-R6 are met (Decide, Remediate, Verify)
-
-**Recovery ladder** (`core/plan.py`): retry with backoff, refresh, circuit-break, fall back, roll back, quarantine, escalate. Every rung carries its idempotency class, reversibility and blast radius, and whether it would help for this cause, with the reason (for a pool overflow, retries add attempts against the same limit). The recommendation is the least invasive rung that would help; the first step is never "restart the broken-looking service".
-
-**Safety chain** (`core/safety.py`, Chain of Responsibility): human-recency, emergency, self-heal, sync window, idempotency, blast radius, autonomy, approval. Each guard passes, asks for a human, or refuses, and names itself. Autonomy levels and per-action ceilings come from `config/agent.yaml` (`roll_back` L2, `circuit_break_single_route` L3...); the kill switch drops everything to L0. Guards are plain code: no model can override them.
-
-| Scenario | What the chain does |
+| Page | Shows |
 |---|---|
-| A | Roll back 20 -> 200 needs approval: an identified human changed it 4 minutes earlier |
-| B | Halting the canary runs at L3 on its own: reversible, canary subset only, changed by a bot |
-| E | Quarantining the crash-looping pod needs approval (L2) |
-| F | A declared emergency by a human 22 minutes ago: proposed, never auto-reverted |
-| G | Refused: argocd self-heal owns `infra/mesh`; escalated, with a flap prediction of what an out-of-band fix would do |
-| H | The previous value is broken too: no rollback loop, escalation with the evidence bundle |
+| Command center, SLI lab | R1-R3 on A-H, objective slider, exclusions |
+| Part II lab | the eight-stage chain on I-Q and variants: R7-R12 |
+| Incidents | lifecycle, attribution, Git saga, critic, post-incident review |
+| AI agent | trajectory replay, agent team, take over, R drill |
+| Guardrails | five layers with counts, scenario Q and R |
+| Scenario lab | run all A-R, acceptance matrix |
+| Learn | calibration, corrections, reviews |
+| Platform health | own SLO, alerts, worker, balancer, chaos panel |
+| Control panel | objective, exclusions, adapter swap, autonomy, kill switch |
 
-**Approvals and actions.** Only `sre` or `platform` may approve (`403` otherwise), for exactly the action and arguments shown; an approval that waits past `approvals.timeout_minutes` escalates and is never auto-approved. `POST /incidents/{id}/actions` follows Section 12's order: fields, identifiers, idempotency, approval, state. The three 409s are distinct: `APPROVAL_REQUIRED`, `RECENT_HUMAN_CHANGE` (with the person and the age of the change) and `INVALID_TRANSITION`, plus `CONTROLLER_CONFLICT` for self-heal. Every refusal is written to the history. Replaying an idempotency key returns the original outcome with `200` and records `action_replayed`; the side effect is applied once.
+## AI approach (statement Section 7)
 
-**Outbox and worker.** An accepted action is written to a transactional outbox and applied by a worker that claims each item atomically, so two workers or two API instances never apply it twice. By default the API drains the outbox inline; run `WORKER_MODE=external` and `python -m worker.run` for a separate worker (R17).
+**Where AI is used.** One bounded agent per incident (`core/agent/`). It cannot touch anything directly: it chooses the next typed tool, the platform runs it, and every step is stored as an `agent_step` event (tool, arguments, why, input digest, result digest, guardrail verdict, latency, tokens).
 
-**Simulated cluster** (`adapters/cluster_sim.py`). Statement Section 1 says configuration changes are simulated. The stand-in holds the live value of each mesh object per incident, seeded from the scenario's history, records every change with its actor and action, and keeps the old value for undo. All its output is labelled *simulated*.
+| AI task | Tool | Input | Output (checked) |
+|---|---|---|---|
+| Read unstructured proxy logs | `interpret_logs` | Envoy log lines | failure mode from a fixed set + evidence IDs that must exist |
+| Judge the intent of a change | `judge_intent` | diff, commit message, ownership | deliberate_emergency / likely_mistake / automated_rollout / routine / unclear + reasons |
+| Correlate evidence into a claim | `propose_attribution` | the tools' findings | a claim the rules engine re-checks; disagreement goes to a human |
+| Explain, or ask | narration, `ask_operator` | facts the rules produced | plain explanation with "what is not known", or one specific question |
 
-**Verification** (`core/verify.py`). An applied action is not a recovery. Cause removed (the field is back at its last healthy value) and symptom resolved (the indicator is below 1x burn for `verify_hold_windows` consecutive simulated windows) are recorded separately. A failed verification returns the incident to PLANNING with the reason; a second failure, or the same plan proposed more than `max_identical_plans` times, escalates instead of looping. Closure is a human act, refused without a recorded verification, and records the budget consumed.
+**Where rules decide, never the model.** SLI, burn, budget arithmetic; attribution scoring; all eight safety guards; the incident State machine; approvals and closure.
 
-## Lifecycle and history (statement Section 9)
+**Bounds, enforced in code.** Tool allowlist by kind (read, reason, propose, write) and autonomy level (L0 observe, L1 suggest, L2 act with approval, L3 act within guardrails); budgets for steps, tool calls, tokens and seconds; loop detection; kill switch (every incident to L0 within one step); a human can take over an incident and hand it back.
 
-* The incident lifecycle is an explicit State machine (`core/lifecycle.py`). An invalid move is refused with `409 INVALID_TRANSITION`, a return path without a reason with `409 REASON_REQUIRED`, and a closure without a recorded verification with `409 VERIFICATION_REQUIRED`; each refusal is itself recorded.
-* History is append-only (Event Sourcing). The incident view is a projection rebuilt from its events (`core/incidents.py: project`), so nothing is rewritten, re-timestamped or removed.
-* Replaying the same window while its incident is open links to that incident instead of opening a duplicate (Section 8). A healthy window opens no incident and records why.
-* Severity is set from the measured burn, never from how many errors a service logged; the blast radius refines it in S3.
-* Extra event types beyond Section 9's list: `status_changed`, `transition_refused`, `closure_refused`, `observation_no_incident`, `config_changed`, `incident_reopened`.
+**Output guardrail.** A model answer is used only if it is valid JSON of the right shape, cites evidence IDs that exist, uses the fixed vocabularies, and states no invented probability. A rejected answer is shown as rejected and the rules result stands.
 
-## AI approach
+**Model and adapters.** `config/agent.yaml` or the Control panel selects `rules` (deterministic, default, no key), `llm` (a chain of free models: Groq `llama-3.3-70b-versatile` -> Gemini `gemini-flash-latest` -> local Ollama `llama3.2:3b`, over stdlib HTTP, each with its own circuit breaker; the first that answers is used and every step records which model answered), or `fault` (replays `fixtures/agentic/llm-faults.json`). Without a key the llm adapter falls back to rules, labels every step `rules-fallback`, and `/ready` reports `degraded`.
 
-Proposed (S6): a bounded agent that works only through typed tools, with an LLM adapter (Groq or Gemini free tier), a local Ollama adapter, a deterministic rules adapter and a fault adapter. Arithmetic (SLI, burn, budget) is never done by the model.
+**Limitations.** The model never sees secrets; log and commit text is passed inside `<untrusted>` tags. A free-tier model can be slow or rate limited; the platform keeps working on rules. Intent from text alone is often `unclear`, and the agent says so.
 
-## Data and attribution
+### Use a real model (optional)
 
-* Fixtures, acceptance cases, tools and the telemetry stack come from the organizer repository `LotifurShabbir/pset_final`.
-* All identities are synthetic. No secrets are committed; see `.env.example`.
+Copy `.env.example` to `.env` and set any of: `GROQ_API_KEY` (console.groq.com), `GEMINI_API_KEY` (aistudio.google.com), or install Ollama and run `ollama pull llama3.2:3b` for an offline model. All three are free. Restart the API, then choose **LLM** in Control panel; it shows which model in the chain is answering. Never commit `.env`.
 
-## Known limitations (S1)
+## Architecture
 
-* Only Part I scenarios A-H are analysed so far; the 72-hour Part II fixtures (I-Q) arrive with R8 in S7.
-* Long windows on a 5-minute fixture need an assumption; both are implemented and stated above.
+Hexagonal (ports and adapters). `core/` is stdlib-only; `tests/test_architecture.py` enforces it. Patterns: Pipes and Filters (`core/advanced/pipeline.py`), Strategy + Specification (exclusions, ladder policy, autonomy), Chain of Responsibility (`core/safety.py`), State (`core/lifecycle.py`), Command + Saga (`core/saga.py`), Transactional Outbox, Event Sourcing + CQRS (`core/incidents.py`), Anti-Corruption Layer (`adapters/telemetry_advanced.py`), Circuit Breaker (LLM chain, OTLP exporter), Observer (domain events).
+
+Docs: `docs/adr/` (five ADRs), `docs/C4.md`, `docs/EVIDENCE.md`, `docs/DEMO.md`.
+
+## Data and limitations
+
+* Fixtures, acceptance cases and the telemetry stack come from `LotifurShabbir/pset_final`. All identities are synthetic; no secrets are committed (`.env.example` has placeholders only).
+* No live cluster: Part I actions run on a simulated cluster; Part II Git remediation runs on a real local repository per incident (`data/gitops/`).
+* The Collector is simulated in-process unless you run `stack/` with Docker and set `OTEL_EXPORTER_OTLP_ENDPOINT`.
+* Part II ground truth is withheld by the organisers; calibration is measured against operator reviews.
