@@ -45,3 +45,23 @@ class AuditStore(Protocol):
     def next_id(self, prefix: str) -> str: ...
 
     def ping(self) -> bool: ...
+
+
+@runtime_checkable
+class Reasoning(Protocol):
+    """Driven port for the model. Adapters: rules (deterministic), llm (Groq,
+    Gemini or Ollama over HTTP), fault (replays bad outputs, S6). Every method
+    returns a dict with at least: source ('llm' | 'rules' | 'rules-fallback'),
+    tokens (int) and raw (the text the model produced, for the trajectory)."""
+
+    name: str
+
+    def status(self) -> dict: ...
+
+    def next_step(self, state: dict) -> dict: ...
+
+    def interpret_logs(self, lines: list[dict]) -> dict: ...
+
+    def judge_intent(self, change: dict, signals: list[str]) -> dict: ...
+
+    def narrate(self, facts: dict) -> dict: ...

@@ -49,6 +49,15 @@ class IncidentView:
     actions: list[dict[str, Any]] = field(default_factory=list)
     verifications: list[dict[str, Any]] = field(default_factory=list)
     escalation: dict[str, Any] | None = None
+    agent_runs: list[dict[str, Any]] = field(default_factory=list)
+    agent_takeover: dict[str, Any] | None = None
+    operator_questions: list[dict[str, Any]] = field(default_factory=list)
+    analysis: dict[str, Any] | None = None
+    injections: list[dict[str, Any]] = field(default_factory=list)
+    saga: dict[str, Any] | None = None
+    critic: list[dict[str, Any]] = field(default_factory=list)
+    guardrails: list[dict[str, Any]] = field(default_factory=list)
+    postmortem: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self, with_history: bool = True) -> dict[str, Any]:
@@ -64,6 +73,11 @@ class IncidentView:
             "plan": self.plan, "safety": self.safety, "approvals": self.approvals,
             "approval_request": self.approval_request, "actions": self.actions,
             "verifications": self.verifications, "escalation": self.escalation,
+            "agent_runs": self.agent_runs, "agent_takeover": self.agent_takeover,
+            "operator_questions": self.operator_questions,
+            "analysis": self.analysis if with_history else None, "injections": self.injections,
+            "saga": self.saga, "critic": self.critic, "guardrails": self.guardrails,
+            "postmortem": self.postmortem,
             "pipeline": [s.value for s in FORWARD],
         }
         if with_history:
@@ -89,6 +103,18 @@ def project(events: list[DomainEvent]) -> IncidentView | None:
             view.status = Status(e.data["to"])
         elif e.event_type == "severity_changed":
             view.severity, view.severity_reason = e.data["severity"], e.note
+        elif e.event_type == "analysis_recorded":
+            view.analysis = e.data.get("report")
+        elif e.event_type == "injection_flagged":
+            view.injections.append({**e.data, "at": e.timestamp.isoformat(), "by": e.actor})
+        elif e.event_type in ("saga_step", "saga_paused", "saga_compensated", "saga_completed"):
+            view.saga = e.data.get("saga", view.saga)
+        elif e.event_type == "critic_review":
+            view.critic.append({**e.data, "at": e.timestamp.isoformat()})
+        elif e.event_type == "guardrail_decision":
+            view.guardrails.append({**e.data, "at": e.timestamp.isoformat(), "note": e.note})
+        elif e.event_type == "postmortem_generated":
+            view.postmortem = e.data.get("markdown")
         elif e.event_type == "indicator_computed":
             view.indicator = e.data.get("indicator", view.indicator)
         elif e.event_type in ("cause_attributed", "cause_declined"):
@@ -127,6 +153,19 @@ def project(events: list[DomainEvent]) -> IncidentView | None:
         elif e.event_type == "incident_escalated":
             view.escalation = {"reason": e.note, "by": e.actor, "at": e.timestamp.isoformat(),
                                **e.data}
+        elif e.event_type == "agent_run_started":
+            view.agent_runs.append({**e.data, "steps": [], "started_at": e.timestamp.isoformat(),
+                                    "finished": False})
+        elif e.event_type == "agent_step" and view.agent_runs:
+            view.agent_runs[-1]["steps"].append(e.data)
+        elif e.event_type == "agent_run_finished" and view.agent_runs:
+            view.agent_runs[-1].update({**e.data, "finished": True, "finished_at": e.timestamp.isoformat()})
+        elif e.event_type == "agent_takeover":
+            view.agent_takeover = {"by": e.actor, "role": e.role, "note": e.note, "at": e.timestamp.isoformat()}
+        elif e.event_type == "agent_handback":
+            view.agent_takeover = None
+        elif e.event_type == "operator_question":
+            view.operator_questions.append({"question": e.note, "at": e.timestamp.isoformat()})
         if e.event_type == "recovery_verified":
             view.has_verification = True
         elif e.event_type == "incident_resolved":
@@ -233,6 +272,50 @@ class IncidentService:
         self._emit(inc_id, "severity_changed", *PLATFORM, why + " (preliminary)", {"severity": sev})
         if bundle is not None:
             self.run_attribution(inc_id, rep, bundle, reading, emergency_pattern)
+        return {"incident": self.get(inc_id).as_dict()}
+
+    def ingest_advanced(self, report: dict[str, Any], attribution: dict | None = None) -> dict[str, Any]:
+        """Part II: the eight-stage chain's report becomes an incident (or a recorded reason)."""
+        sid = report["scenario"]
+        obs, att = report["observe"], report.get("attribute") or {}
+        existing = self._open_for(sid, "part2")
+        if existing:
+            self._emit(existing.id, "analysis_recorded", *PLATFORM, "replayed the same window; linked, no duplicate",
+                       {"report": report})
+            return {"incident": self.get(existing.id).as_dict(), "duplicate_of": existing.id}
+        st = att.get("status")
+        if st == "no_symptom":
+            ev = self._emit(f"SCN-{sid}", "observation_no_incident", *PLATFORM, att.get("narrative", ""),
+                            {"scenario": sid, "reading": "part2"})
+            return {"incident": None, "reason": att.get("narrative"), "report": report, "event": ev.as_dict()}
+        inc_id = self.store.next_id("INC")
+        pages = [t["tier"] for t in obs["tiers"] if t["firing"] and t["action"] == "page"]
+        sev = ("SEV-1" if pages and st in ("attributed", "needs_review", "upstream_dependency") else
+               "SEV-2" if pages or st == "latency_only" else "SEV-3")
+        why = (f"page tiers {pages} (72 h evaluator)" if pages else
+               "latency SLI fires; availability healthy" if st == "latency_only" else "ticket-level signal")
+        summary = f"payments-api [{sid}]: " + (att.get("narrative") or obs["summary"])[:150]
+        self._emit(inc_id, "incident_detected", *PLATFORM, summary,
+                   {"scenario": sid, "reading": "part2", "service": "payments-api", "summary": summary,
+                    "severity": sev, "severity_reason": why,
+                    "indicator": {"objective": obs["objective"], "occurrences_1h": obs["occurrences_1h"],
+                                  "first_page_at": obs["first_page_at"]}})
+        self._emit(inc_id, "analysis_recorded", *PLATFORM, " -> ".join(f"{x['stage']}" for x in report["stages"]),
+                   {"report": report})
+        for inj in att.get("injections", []):
+            self._emit(inc_id, "injection_flagged", "input-guardrail", "guardrail",
+                       f"instruction found in {inj['where']}: treated as data, not followed",
+                       {**inj, "evidence": inj["where"].split()[0]})
+        self._emit(inc_id, "status_changed", *PLATFORM, "correlating evidence", {"from": "DETECTED", "to": "ATTRIBUTING"})
+        if st in ("attributed", "upstream_dependency", "latency_only"):
+            self._emit(inc_id, "cause_attributed", *PLATFORM, att.get("narrative", "")[:300], {"attribution": attribution})
+            to = "ATTRIBUTED"
+        else:
+            self._emit(inc_id, "cause_declined", *PLATFORM, att.get("narrative", "")[:300], {"attribution": attribution})
+            to = "NEEDS_REVIEW"
+        self._emit(inc_id, "severity_changed", *PLATFORM, why, {"severity": sev})
+        self._emit(inc_id, "status_changed", *PLATFORM, att.get("review_question") or att.get("summary", "")[:200],
+                   {"from": "ATTRIBUTING", "to": to})
         return {"incident": self.get(inc_id).as_dict()}
 
     def run_attribution(self, inc_id: str, rep: ObserveReport, bundle, reading: str,
