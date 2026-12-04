@@ -41,6 +41,10 @@ class RemediationConfig:
     max_identical_plans: int = 2
     max_verify_attempts: int = 2
     inline_worker: bool = True
+    autonomy_fn: Any = None          # live settings (kill switch, level); falls back to `autonomy`
+
+    def current_autonomy(self) -> dict[str, Any]:
+        return self.autonomy_fn() if self.autonomy_fn else self.autonomy
 
 
 class RemediationService:
@@ -74,7 +78,7 @@ class RemediationService:
     def _safety(self, view, step: Step, approved_by: str | None = None):
         att = view.attribution or {}
         return evaluate(SafetyContext(step.as_dict(), att.get("ownership"), att.get("controllers", []),
-                                      att.get("cause"), self.cfg.autonomy, self.cfg.hold_minutes, approved_by,
+                                      att.get("cause"), self.cfg.current_autonomy(), self.cfg.hold_minutes, approved_by,
                                       self._actions_last_hour()))
 
     # ---------------------------------------------------------------- plan
@@ -89,7 +93,7 @@ class RemediationService:
         self._seed(view)
         view = self.inc.get(inc_id)
         plan = build_plan(self.inc.store.next_id("PLAN"), inc_id, view.attribution, view.impact,
-                          self.cfg.autonomy)
+                          self.cfg.current_autonomy())
         rec = plan.recommended
         same = sum(1 for p in view.plans_history if p.get("fingerprint") == rec.key)
         safety = self._safety(view, rec)

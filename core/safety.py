@@ -122,11 +122,16 @@ def g_autonomy(c: SafetyContext) -> GuardResult:
     if c.actions_last_hour >= max_h:
         return GuardResult("autonomy", "approval", f"{c.actions_last_hour} actions in the last hour "
                                                    f"(budget {max_h}): a human must approve more")
-    lvl = c.step.get("autonomy", "L1")
-    if LEVELS.get(lvl, 1) >= 3:
+    ceiling = c.step.get("autonomy", "L1")
+    chosen = a.get("default", "L3")
+    eff = min(LEVELS.get(ceiling, 1), LEVELS.get(chosen, 1))
+    lvl = next(k for k, v in LEVELS.items() if v == eff)
+    if eff >= 3:
         return GuardResult("autonomy", "pass", f"{c.step['rung']} is allowed at {lvl} (act within guardrails)")
-    return GuardResult("autonomy", "approval", f"{c.step['rung']} is capped at {lvl}: "
-                                               f"{'suggest only' if lvl == 'L1' else 'act with approval'}")
+    why = (f"the operator's level is {chosen}; raise it to {ceiling} to let this action run" if LEVELS.get(chosen, 1) < LEVELS.get(ceiling, 1)
+           else f"{c.step['rung']} is capped at {ceiling}")
+    return GuardResult("autonomy", "approval", f"held at {lvl}: {why} "
+                                               f"({'suggest only' if lvl == 'L1' else 'act with approval'})")
 
 
 def evaluate(c: SafetyContext) -> SafetyDecision:

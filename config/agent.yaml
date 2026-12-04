@@ -3,6 +3,7 @@
 
 reasoning:
   adapter: rules            # rules | llm | fault   (fault replays fixtures/agentic/llm-faults.json)
+  auto_investigate: true    # run the agent as soon as an incident is attributed
   llm:
     provider: ollama        # any free option: a local model, or a provider's free tier
     model: CHANGE_ME
@@ -10,7 +11,7 @@ reasoning:
     timeout_seconds: 30
 
 autonomy:                   # L0 observe · L1 suggest · L2 act with approval · L3 act within guardrails
-  default: L1
+  default: L3   # operator cap; per-action ceilings below decide (L3 only for retry, refresh, single-route circuit break)
   per_action:
     retry_with_backoff: L3
     refresh: L3
@@ -22,6 +23,7 @@ autonomy:                   # L0 observe · L1 suggest · L2 act with approval �
 
 tools:                      # allowlist; anything else is refused
   read: [query_metrics, query_logs, get_trace, list_changes, get_revision]
+  reason: [interpret_logs, judge_intent]           # model calls, checked by the output guardrail
   propose: [propose_attribution, propose_plan, ask_operator]
   write: [open_revert_pr, apply_simulated_action]   # each needs dry_run and an idempotency key
 
