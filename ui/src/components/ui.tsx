@@ -8,7 +8,7 @@ export function cx(...c: (string | false | null | undefined)[]) {
 
 export function Card({ title, subtitle, right, children, className = "" }: any) {
   return (
-    <section className={cx("rounded-xl border border-line bg-surface p-4 rise", className)}>
+    <section className={cx("rounded-2xl border border-line bg-surface p-5 card-shadow rise", className)}>
       {(title || right) && (
         <header className="mb-3 flex items-start justify-between gap-3">
           <div>

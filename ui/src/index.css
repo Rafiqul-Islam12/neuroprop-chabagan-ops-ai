@@ -4,39 +4,22 @@
 
 /* Tea-garden palette (RGB triplets so Tailwind can add opacity). */
 :root {
-  --canvas: 245 248 241;      /* tea cream */
+  --canvas: 248 247 242;      /* off-white tea paper #F8F7F2 */
   --surface: 255 255 255;
-  --surface2: 236 242 231;
-  --line: 212 224 205;
-  --ink: 16 36 26;
-  --muted: 70 96 81;
-  --faint: 108 133 118;
-  --tea: 31 122 71;           /* cha pata */
-  --leaf: 86 134 20;          /* kolapata */
-  --bud: 40 98 28;            /* kochi kuri, darker for light mode text */
-  --amber: 160 100 10;        /* cha liquor */
-  --coral: 196 59 48;
-  --violet: 109 74 214;
-  --sky: 26 116 168;
+  --surface2: 241 244 236;    /* #F1F4EC */
+  --line: 223 229 216;        /* #DFE5D8 */
+  --ink: 22 40 30;            /* #16281E */
+  --muted: 82 102 90;
+  --faint: 128 146 134;
+  --tea: 22 122 70;           /* cha pata green #167A46 */
+  --leaf: 92 150 28;          /* kolapata #5C961C */
+  --bud: 18 96 54;            /* deep leaf for text */
+  --amber: 196 124 16;        /* cha liquor */
+  --coral: 214 72 58;
+  --violet: 112 76 220;       /* AI */
+  --sky: 30 124 186;
   --on-tea: 255 255 255;
-}
-
-.dark {
-  --canvas: 12 26 19;         /* night garden #0C1A13 */
-  --surface: 18 38 28;        /* tea shade #12261C */
-  --surface2: 24 51 36;       /* #183324 */
-  --line: 36 72 58;           /* #24483A */
-  --ink: 233 244 236;         /* #E9F4EC */
-  --muted: 168 195 178;       /* #A8C3B2 */
-  --faint: 126 156 138;       /* #7E9C8A */
-  --tea: 47 158 95;           /* #2F9E5F */
-  --leaf: 156 203 59;         /* #9CCB3B */
-  --bud: 207 232 160;         /* #CFE8A0 */
-  --amber: 227 163 59;        /* #E3A33B */
-  --coral: 240 106 93;        /* #F06A5D */
-  --violet: 167 139 250;      /* #A78BFA */
-  --sky: 90 176 224;          /* #5AB0E0 */
-  --on-tea: 4 19 10;          /* dark text on the green button */
+  --deep: 14 64 40;           /* sidebar #0E4028 */
 }
 
 html, body, #root { height: 100%; }
@@ -53,3 +36,12 @@ input[type="range"] { accent-color: rgb(var(--tea)); }
 .leaf-pulse { animation: leaf-pulse 1.6s ease-in-out infinite; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
 .rise { animation: rise .35s ease-out both; }
+
+.bg-deep { background: rgb(var(--deep)); }
+.card-shadow { box-shadow: 0 1px 2px rgb(22 40 30 / .05), 0 8px 24px -12px rgb(22 40 30 / .12); }
+@keyframes flow { from { stroke-dashoffset: 24 } to { stroke-dashoffset: 0 } }
+.flow-line { stroke-dasharray: 6 6; animation: flow 1s linear infinite; }
+@keyframes sway { 0%,100% { transform: rotate(-4deg) } 50% { transform: rotate(4deg) } }
+.sway { animation: sway 6s ease-in-out infinite; transform-origin: 50% 90%; }
+@keyframes glow { 0%,100% { box-shadow: 0 0 0 0 rgb(var(--violet) / .35) } 50% { box-shadow: 0 0 0 6px rgb(var(--violet) / 0) } }
+.ai-glow { animation: glow 2.2s ease-in-out infinite; }
