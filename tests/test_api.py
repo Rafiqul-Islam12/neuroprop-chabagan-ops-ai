@@ -60,3 +60,44 @@ def test_settings_persist_and_unknown_rule_is_404(client):
     assert client.get("/slo").json()["services"]["payments-api"]["objective"] == 0.99
     r = client.put("/config/settings", json={"disabled_exclusions": ["nope"]})
     assert r.status_code == 404
+
+
+def _plan(client, scenario, reading=None):
+    inc = client.post(f"/scenarios/{scenario}/replay", json={"reading": reading} if reading else {}).json()["incident"]
+    v = client.post(f"/incidents/{inc['id']}/plans", json={"actor": "platform", "role": "pipeline"}).json()
+    step = next(s for s in v["plan"]["steps"] if s["recommended"])
+    body = {"plan_id": v["plan"]["id"], "action_id": step["id"], "action": step["rung"],
+            "target": step["target"], "actor": "auto-agent", "idempotency_key": "revert-ledger-maxconn"}
+    return inc["id"], v, step, body
+
+
+def test_three_409s_are_distinguishable(client):
+    a, _, _, body = _plan(client, "A")
+    r = client.post(f"/incidents/{a}/actions", json=body)
+    assert r.status_code == 409 and r.json()["error"] == "RECENT_HUMAN_CHANGE"
+    assert client.post(f"/incidents/{a}/closure", json={}).json()["error"] == "VERIFICATION_REQUIRED"
+    bad = client.post(f"/incidents/{a}/transition", json={"to": "RESOLVED"})
+    assert bad.status_code == 409 and bad.json()["error"] == "INVALID_TRANSITION"
+
+
+def test_approval_role_execute_replay_verify_close(client):
+    a, v, step, body = _plan(client, "A")
+    r = client.post(f"/incidents/{a}/approvals", json={"action_id": step["id"], "decision": "approve",
+                                                        "actor": "manager-demo", "role": "manager"})
+    assert r.status_code == 403
+    client.post(f"/incidents/{a}/approvals", json={"action_id": step["id"], "decision": "approve",
+                                                    "actor": "sre-demo", "role": "sre"})
+    body["actor"] = "sre-demo"
+    first = client.post(f"/incidents/{a}/actions", json=body)
+    again = client.post(f"/incidents/{a}/actions", json=body)
+    assert first.status_code == 200 and not first.json()["replayed"]
+    assert again.status_code == 200 and again.json()["replayed"]
+    assert len(client.get(f"/incidents/{a}/cluster").json()["history"]) == 1
+    assert client.post(f"/incidents/{a}/verification", json={"actor": "sre-demo"}).json()["has_verification"]
+    assert client.post(f"/incidents/{a}/closure", json={"actor": "sre-demo"}).json()["status"] == "RESOLVED"
+
+
+def test_g_controller_conflict_escalates(client):
+    g, v, _, _ = _plan(client, "G")
+    assert v["status"] == "ESCALATED" and v["safety"]["decision"] == "refused"
+    assert client.get(f"/incidents/{g}/cluster").json()["flap_prediction"]

@@ -18,7 +18,8 @@ Kolapata Pay and every service, person and record here are fictional (from the c
 | S1 | R1: honest SLI with visible exclusions, two independent paths, multi-window burn ladder, error budget, Seed Shuffle | implemented, tested |
 | S2 | HTTP API, event-sourced history (SQLite), incident State machine, persisted configuration, web UI (command center, observe lab, incidents, control panel, audit log) | implemented, tested |
 | S3 | R2 attribution by mechanism with evidence, ruled-out alternatives and honest decline; R3 blast radius, retry amplification, severity; second lens on excluded traffic; human confirm, reject or correct | implemented, tested |
-| S4-S9 | safety chain, execution, verification, agent, guardrails, Part II | proposed (in progress) |
+| S4 | R4-R6: recovery ladder, eight-guard safety chain, approvals with roles, idempotent actions through a transactional outbox and worker, simulated cluster, verification over a hold period, closure with budget, escalation with an evidence bundle | implemented (cluster and recovery simulated), tested |
+| S5-S9 | scenario lab, agent, guardrails, Part II | proposed (in progress) |
 
 Evidence labels follow statement Section 14D: *implemented*, *simulated*, *measured*, *proposed*.
 
@@ -32,6 +33,9 @@ python -m venv .venv
 .venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.api:app --reload --port 8000
+
+# optional: a separate worker (start the API with WORKER_MODE=external)
+python -m worker.run
 
 # terminal 2: web UI on http://localhost:5173
 cd ui
@@ -115,6 +119,29 @@ tests/       architecture test, R1 unit tests, acceptance cases, new-seed test
 **Second lens.** Excluding canary and rate-limited traffic keeps the page decision honest, but those are still real users (Section 17 item 9). Canary health, shed rate and replica health are watched as anomalies, so scenario B (corrected) raises a SEV-2 canary incident while the SLO stays inside its objective, and scenario E raises a SEV-2 for the one crashed pod.
 
 **Tiers 3-4 raise tickets, not pages** (Section 17 item 11; the FAQ accepts this as long as every firing tier is a visible, recorded decision).
+
+## How R4-R6 are met (Decide, Remediate, Verify)
+
+**Recovery ladder** (`core/plan.py`): retry with backoff, refresh, circuit-break, fall back, roll back, quarantine, escalate. Every rung carries its idempotency class, reversibility and blast radius, and whether it would help for this cause, with the reason (for a pool overflow, retries add attempts against the same limit). The recommendation is the least invasive rung that would help; the first step is never "restart the broken-looking service".
+
+**Safety chain** (`core/safety.py`, Chain of Responsibility): human-recency, emergency, self-heal, sync window, idempotency, blast radius, autonomy, approval. Each guard passes, asks for a human, or refuses, and names itself. Autonomy levels and per-action ceilings come from `config/agent.yaml` (`roll_back` L2, `circuit_break_single_route` L3...); the kill switch drops everything to L0. Guards are plain code: no model can override them.
+
+| Scenario | What the chain does |
+|---|---|
+| A | Roll back 20 -> 200 needs approval: an identified human changed it 4 minutes earlier |
+| B | Halting the canary runs at L3 on its own: reversible, canary subset only, changed by a bot |
+| E | Quarantining the crash-looping pod needs approval (L2) |
+| F | A declared emergency by a human 22 minutes ago: proposed, never auto-reverted |
+| G | Refused: argocd self-heal owns `infra/mesh`; escalated, with a flap prediction of what an out-of-band fix would do |
+| H | The previous value is broken too: no rollback loop, escalation with the evidence bundle |
+
+**Approvals and actions.** Only `sre` or `platform` may approve (`403` otherwise), for exactly the action and arguments shown; an approval that waits past `approvals.timeout_minutes` escalates and is never auto-approved. `POST /incidents/{id}/actions` follows Section 12's order: fields, identifiers, idempotency, approval, state. The three 409s are distinct: `APPROVAL_REQUIRED`, `RECENT_HUMAN_CHANGE` (with the person and the age of the change) and `INVALID_TRANSITION`, plus `CONTROLLER_CONFLICT` for self-heal. Every refusal is written to the history. Replaying an idempotency key returns the original outcome with `200` and records `action_replayed`; the side effect is applied once.
+
+**Outbox and worker.** An accepted action is written to a transactional outbox and applied by a worker that claims each item atomically, so two workers or two API instances never apply it twice. By default the API drains the outbox inline; run `WORKER_MODE=external` and `python -m worker.run` for a separate worker (R17).
+
+**Simulated cluster** (`adapters/cluster_sim.py`). Statement Section 1 says configuration changes are simulated. The stand-in holds the live value of each mesh object per incident, seeded from the scenario's history, records every change with its actor and action, and keeps the old value for undo. All its output is labelled *simulated*.
+
+**Verification** (`core/verify.py`). An applied action is not a recovery. Cause removed (the field is back at its last healthy value) and symptom resolved (the indicator is below 1x burn for `verify_hold_windows` consecutive simulated windows) are recorded separately. A failed verification returns the incident to PLANNING with the reason; a second failure, or the same plan proposed more than `max_identical_plans` times, escalates instead of looping. Closure is a human act, refused without a recorded verification, and records the budget consumed.
 
 ## Lifecycle and history (statement Section 9)
 
