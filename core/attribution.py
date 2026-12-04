@@ -302,6 +302,7 @@ def attribute(bundle: TelemetryBundle, reading: str = "part1",
                  "previous_value": ch.previous_value, "current_value": ch.current_value,
                  "change_event": ch.change_id, "source": ch.source, "author": ch.author,
                  "at": ch.at.isoformat(), "message": ch.message, "reasons": best.reasons,
+                 "path": ch.extra.get("path"), "repository": ch.extra.get("repository"),
                  "times": {k: ch.extra[k] for k in ("merged_at", "synced_at") if k in ch.extra}}
         if missing:
             notes.append(f"evidence gap: no {missing[0]} supports this cause in the window")

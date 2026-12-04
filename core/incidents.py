@@ -39,6 +39,16 @@ class IncidentView:
     impact: dict[str, Any] | None = None
     anomalies: list[dict[str, Any]] = field(default_factory=list)
     corrections: list[dict[str, Any]] = field(default_factory=list)
+    plan: dict[str, Any] | None = None
+    plans_history: list[dict[str, Any]] = field(default_factory=list)
+    safety: dict[str, Any] | None = None
+    approvals: dict[str, dict[str, Any]] = field(default_factory=dict)
+    approval_requested_at: Any = None
+    approval_step_fp: str | None = None
+    approval_request: dict[str, Any] | None = None
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    verifications: list[dict[str, Any]] = field(default_factory=list)
+    escalation: dict[str, Any] | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self, with_history: bool = True) -> dict[str, Any]:
@@ -51,6 +61,9 @@ class IncidentView:
             "budget_consumed": self.budget_consumed,
             "attribution": self.attribution, "attribution_review": self.attribution_review,
             "impact": self.impact, "anomalies": self.anomalies, "corrections": self.corrections,
+            "plan": self.plan, "safety": self.safety, "approvals": self.approvals,
+            "approval_request": self.approval_request, "actions": self.actions,
+            "verifications": self.verifications, "escalation": self.escalation,
             "pipeline": [s.value for s in FORWARD],
         }
         if with_history:
@@ -90,7 +103,31 @@ def project(events: list[DomainEvent]) -> IncidentView | None:
             view.corrections.append({**e.data, "by": e.actor, "note": e.note, "at": e.timestamp.isoformat()})
             view.attribution_review = {"decision": "corrected", "by": e.actor, "role": e.role,
                                        "note": e.note, "at": e.timestamp.isoformat()}
-        elif e.event_type == "recovery_verified":
+        elif e.event_type == "plan_proposed":
+            view.plan = e.data.get("plan")
+            view.safety = e.data.get("safety")
+            view.plans_history.append({"id": view.plan["id"], "fingerprint": e.data.get("fingerprint")})
+            view.approvals, view.approval_request = {}, None
+        elif e.event_type == "approval_requested":
+            view.approval_requested_at = e.timestamp
+            view.approval_step_fp = e.data.get("fingerprint")
+            view.approval_request = {**e.data, "at": e.timestamp.isoformat(), "reason": e.note}
+        elif e.event_type == "approval_granted":
+            view.approvals[e.data["fingerprint"]] = {"by": e.actor, "role": e.role, "at": e.timestamp.isoformat(),
+                                                     "step": e.data.get("step")}
+        elif e.event_type in ("action_executed", "action_replayed", "action_refused"):
+            view.actions.append({"type": e.event_type, "actor": e.actor, "role": e.role, "note": e.note,
+                                 "at": e.timestamp.isoformat(), **{k: v for k, v in e.data.items() if k != "guards"},
+                                 "guards": e.data.get("guards")})
+            if e.event_type == "action_refused" and e.data.get("guards"):
+                view.safety = {"decision": e.data.get("decision", "needs_approval"), "results": e.data["guards"]}
+        elif e.event_type in ("recovery_verified", "verification_failed"):
+            view.verifications.append({"ok": e.event_type == "recovery_verified", "note": e.note,
+                                       "by": e.actor, "at": e.timestamp.isoformat(), **e.data})
+        elif e.event_type == "incident_escalated":
+            view.escalation = {"reason": e.note, "by": e.actor, "at": e.timestamp.isoformat(),
+                               **e.data}
+        if e.event_type == "recovery_verified":
             view.has_verification = True
         elif e.event_type == "incident_resolved":
             view.has_closure = True
@@ -126,7 +163,7 @@ def preliminary_severity(rep: ObserveReport) -> tuple[str, str]:
     """Severity from measured burn, never from report counts (Section 3).
     Refined with the blast radius at attribution (S3)."""
     if rep.burn.pages:
-        tiers = ", ".join(str(t) for t in rep.burn.fired_tiers)
+        tiers = ", ".join(str(t.tier) for t in rep.burn.tiers if t.fires and t.action == "page")
         return "SEV-1", (f"user-visible burn {rep.burn.single_window_burn:.1f}x clears page tier(s) {tiers} "
                          f"against a {rep.burn.objective:.2%} objective")
     return "SEV-3", (f"user-visible burn {rep.burn.single_window_burn:.1f}x is below every page tier; "
