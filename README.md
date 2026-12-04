@@ -16,11 +16,33 @@ Kolapata Pay and every service, person and record here are fictional (from the c
 |---|---|---|
 | S0 | Hexagonal skeleton, configuration, fixture loader, architecture test | implemented |
 | S1 | R1: honest SLI with visible exclusions, two independent paths, multi-window burn ladder, error budget, Seed Shuffle | implemented, tested |
-| S2-S9 | API, database, lifecycle, attribution, safety chain, agent, guardrails, UI, Part II | proposed (in progress) |
+| S2 | HTTP API, event-sourced history (SQLite), incident State machine, persisted configuration, web UI (command center, observe lab, incidents, control panel, audit log) | implemented, tested |
+| S3-S9 | attribution, blast radius, safety chain, execution, agent, guardrails, Part II | proposed (in progress) |
 
 Evidence labels follow statement Section 14D: *implemented*, *simulated*, *measured*, *proposed*.
 
-## Quick start (S0-S1, Python only)
+## Run the platform (API + web UI)
+
+Two terminals, from the project folder:
+
+```bash
+# terminal 1: API on http://localhost:8000 (Swagger at /docs)
+python -m venv .venv
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.api:app --reload --port 8000
+
+# terminal 2: web UI on http://localhost:5173
+cd ui
+npm install
+npm run dev
+```
+
+Data lives in `data/platform.db` (SQLite, WAL mode) and survives refresh and restart. Reset it from the Control panel ("Reset demo data") or with `POST /admin/reset`.
+
+**Demo roles:** pick *SRE on call*, *Platform engineer*, *Service owner* or *Engineering manager* in the top bar; every human decision is recorded with that actor and role.
+
+## Command line (S0-S1, Python only)
 
 Requires Python 3.11+ (3.10 works). No database or Docker is needed yet.
 
@@ -37,7 +59,7 @@ python -m app.cli sli A --objective 0.99     # change the objective, same stored
 python -m app.cli sli C --disable mesh-local-rate-limit   # see the consequence of a rule
 python -m app.cli all                        # A-H against the organizer's acceptance cases
 python -m app.cli shuffle                    # Seed Shuffle: new random data, same answers
-pytest                                       # 29 tests
+pytest                                       # core, lifecycle and API tests
 ```
 
 ## How R1 is met
@@ -64,8 +86,9 @@ Under the `part1` reading, scenario B's 7x burn clears the slower tiers (6x, 3x,
 
 ```
 core/        domain only: models, SLI engine, exclusions, burn ladder, ports   (stdlib only)
-adapters/    plugs for the ports: fixture telemetry now; live telemetry, LLM, Git, DB later
-app/         configuration loading and the command line (API and UI arrive in S2)
+adapters/    plugs for the ports: fixture telemetry, SQLite event store, clock; live telemetry, LLM, Git later
+app/         configuration, wiring (runtime.py), HTTP API (api.py), command line (cli.py)
+ui/          React + Vite + Tailwind web UI (tea-garden theme, light and dark)
 config/      slo.yaml, agent.yaml, adapters.yaml
 fixtures/    organizer fixtures (copied from LotifurShabbir/pset_final)
 tools/       organizer fixture generator and checker
@@ -74,6 +97,14 @@ tests/       architecture test, R1 unit tests, acceptance cases, new-seed test
 ```
 
 `tests/test_architecture.py` fails the build if anything in `core/` imports a module that is not in the standard library.
+
+## Lifecycle and history (statement Section 9)
+
+* The incident lifecycle is an explicit State machine (`core/lifecycle.py`). An invalid move is refused with `409 INVALID_TRANSITION`, a return path without a reason with `409 REASON_REQUIRED`, and a closure without a recorded verification with `409 VERIFICATION_REQUIRED`; each refusal is itself recorded.
+* History is append-only (Event Sourcing). The incident view is a projection rebuilt from its events (`core/incidents.py: project`), so nothing is rewritten, re-timestamped or removed.
+* Replaying the same window while its incident is open links to that incident instead of opening a duplicate (Section 8). A healthy window opens no incident and records why.
+* Severity is set from the measured burn, never from how many errors a service logged; the blast radius refines it in S3.
+* Extra event types beyond Section 9's list: `status_changed`, `transition_refused`, `closure_refused`, `observation_no_incident`, `config_changed`, `incident_reopened`.
 
 ## AI approach
 
