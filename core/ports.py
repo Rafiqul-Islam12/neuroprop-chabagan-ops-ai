@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from core.events import DomainEvent
 from core.models import TelemetryBundle
 
 
@@ -30,3 +31,17 @@ class Clock(Protocol):
     """Driven port: time comes from here, never from datetime.now() in the core."""
 
     def now(self) -> datetime: ...
+
+
+@runtime_checkable
+class AuditStore(Protocol):
+    """Driven port: append-only event store. History is never rewritten."""
+
+    def append(self, event: "DomainEvent") -> "DomainEvent": ...
+
+    def events(self, entity_id: str | None = None, event_type: str | None = None,
+               limit: int | None = None) -> list["DomainEvent"]: ...
+
+    def next_id(self, prefix: str) -> str: ...
+
+    def ping(self) -> bool: ...
