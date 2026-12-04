@@ -18,6 +18,8 @@ venv/
 # node
 node_modules/
 ui/dist/
+ui/.vite/
+.vite/
 
 # editors / OS
 .vscode/

@@ -13,7 +13,7 @@ if ($dirty) { throw "You have uncommitted changes. Commit or stash them first:`n
 
 $keep = @(".git", ".venv", ".env", "data", "ui")
 Get-ChildItem -Force | Where-Object { $keep -notcontains $_.Name } | Remove-Item -Recurse -Force
-if (Test-Path "ui") { Get-ChildItem "ui" -Force | Where-Object { $_.Name -ne "node_modules" } | Remove-Item -Recurse -Force }
+if (Test-Path "ui") { Get-ChildItem "ui" -Force | Where-Object { @("node_modules", "package-lock.json", ".vite") -notcontains $_.Name } | Remove-Item -Recurse -Force }
 
 $tmp = Join-Path $env:TEMP ("np_" + [guid]::NewGuid().ToString("N"))
 Expand-Archive -Path $Zip -DestinationPath $tmp
