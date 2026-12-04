@@ -1,0 +1,26 @@
+# team-only planning notes (never pushed)
+.plan/
+
+# secrets
+.env
+
+# generated data (Seed Shuffle output, local database)
+data/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+.ruff_cache/
+
+# node (UI arrives in S2)
+node_modules/
+.next/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
