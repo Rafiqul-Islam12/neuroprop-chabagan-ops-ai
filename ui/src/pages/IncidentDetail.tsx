@@ -6,6 +6,8 @@ import { ActorBadge, Badge, Button, Card, cx, ErrorBox, Loading, OkBox, Severity
 import { useApp } from "../App";
 import { AttributionCard, ImpactCard, OwnershipCard, ReviewPanel } from "../components/attribution";
 import { DecidePanel } from "../components/decide";
+import { Bot } from "lucide-react";
+import { AnalysisView, CriticCard, InjectionCallout, PostmortemCard, SagaPanel } from "../components/part2";
 
 const ALL = ["DETECTED", "ATTRIBUTING", "ATTRIBUTED", "NEEDS_REVIEW", "PLANNING", "AWAITING_APPROVAL", "EXECUTING", "VERIFYING", "RESOLVED", "ESCALATED"];
 
@@ -29,6 +31,13 @@ const EVENT_LABEL: Record<string, string> = {
   action_refused: "Action refused",
   verification_failed: "Verification failed",
   incident_escalated: "Incident escalated",
+  agent_run_started: "Agent run started",
+  agent_step: "Agent step",
+  agent_run_finished: "Agent run finished",
+  agent_proposal: "Agent claim checked",
+  operator_question: "Agent asked the operator",
+  agent_takeover: "Human took over",
+  agent_handback: "Handed back to the agent",
   cause_declined: "Attribution declined",
   blast_radius_measured: "Blast radius measured",
   attribution_confirmed: "Attribution confirmed",
@@ -112,10 +121,31 @@ export default function IncidentDetail() {
         <Pipeline status={inc.status} pipeline={inc.pipeline} />
       </Card>
 
+      {inc.agent_runs?.length > 0 && (() => {
+        const run = inc.agent_runs[inc.agent_runs.length - 1];
+        const n = run.output?.narrative || {};
+        return (
+          <Card title={<span className="flex items-center gap-2"><Bot size={16} className="text-violet" /> AI investigator</span>}
+            subtitle={`${run.run_id} · ${run.adapter} · ${run.usage?.steps || 0} steps · ${run.stop_reason || "running"}`}
+            right={<Link to={`/agent/${inc.id}`} className="text-sm text-violet hover:underline">Open trajectory</Link>}>
+            <div className="rounded-lg border border-violet/40 bg-violet/5 p-3 text-sm">
+              <div className="mb-1"><Badge tone="violet">AI suggested</Badge> {inc.agent_takeover && <Badge tone="amber">human took over</Badge>}</div>
+              <p>{n.summary}</p>
+              {n.uncertainty && <p className="mt-1 text-muted">{n.uncertainty}</p>}
+            </div>
+          </Card>
+        );
+      })()}
+
       {inc.anomalies?.length > 0 && !inc.impact && (
         <Card title="Anomalies seen at detection">{inc.anomalies.map((a: any) => <div key={a.kind + a.scope} className="text-sm text-muted">• {a.detail}</div>)}</Card>
       )}
 
+      {inc.reading === "part2" ? (<>
+        <InjectionCallout items={inc.injections} />
+        <SagaPanel inc={inc} role={role} onChange={() => bump()} />
+        <AnalysisView rep={inc.analysis} />
+      </>) : (<>
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           <AttributionCard inc={inc} />
@@ -128,6 +158,11 @@ export default function IncidentDetail() {
       <ImpactCard inc={inc} />
 
       <DecidePanel inc={inc} role={role} refreshKey={refreshKey} onChange={(x) => { setInc(x); bump(); }} />
+      </>)}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <CriticCard inc={inc} />
+        <PostmortemCard inc={inc} role={role} onChange={() => bump()} />
+      </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title="Indicator at detection">
