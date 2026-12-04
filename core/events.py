@@ -19,6 +19,7 @@ EVENT_TYPES = {
     # additions (documented in README)
     "status_changed", "transition_refused", "closure_refused", "observation_no_incident",
     "config_changed", "incident_reopened",
+    "attribution_confirmed", "attribution_corrected", "blast_radius_measured",
 }
 
 

@@ -9,7 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.attribution import attribute
 from core.events import DomainEvent
+from core.impact import blast_radius, severity
 from core.lifecycle import FORWARD, Status, TransitionError, check_transition
 from core.ports import AuditStore, Clock
 from core.sli.observe import ObserveReport
@@ -32,6 +34,11 @@ class IncidentView:
     has_verification: bool = False
     has_closure: bool = False
     budget_consumed: float | None = None
+    attribution: dict[str, Any] | None = None
+    attribution_review: dict[str, Any] | None = None
+    impact: dict[str, Any] | None = None
+    anomalies: list[dict[str, Any]] = field(default_factory=list)
+    corrections: list[dict[str, Any]] = field(default_factory=list)
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self, with_history: bool = True) -> dict[str, Any]:
@@ -42,6 +49,8 @@ class IncidentView:
             "opened_at": self.opened_at, "indicator": self.indicator,
             "has_verification": self.has_verification, "has_closure": self.has_closure,
             "budget_consumed": self.budget_consumed,
+            "attribution": self.attribution, "attribution_review": self.attribution_review,
+            "impact": self.impact, "anomalies": self.anomalies, "corrections": self.corrections,
             "pipeline": [s.value for s in FORWARD],
         }
         if with_history:
@@ -60,7 +69,7 @@ def project(events: list[DomainEvent]) -> IncidentView | None:
                 service=d.get("service", "?"), summary=d.get("summary", ""),
                 status=Status.DETECTED, severity=d.get("severity", "SEV-3"),
                 severity_reason=d.get("severity_reason", ""), opened_at=e.timestamp.isoformat(),
-                indicator=d.get("indicator", {}))
+                indicator=d.get("indicator", {}), anomalies=d.get("anomalies", []))
         if view is None:
             continue
         if e.event_type == "status_changed":
@@ -69,6 +78,18 @@ def project(events: list[DomainEvent]) -> IncidentView | None:
             view.severity, view.severity_reason = e.data["severity"], e.note
         elif e.event_type == "indicator_computed":
             view.indicator = e.data.get("indicator", view.indicator)
+        elif e.event_type in ("cause_attributed", "cause_declined"):
+            view.attribution = e.data.get("attribution")
+            view.attribution_review = None
+        elif e.event_type == "blast_radius_measured":
+            view.impact = e.data.get("impact")
+        elif e.event_type == "attribution_confirmed":
+            view.attribution_review = {"decision": "confirmed", "by": e.actor, "role": e.role,
+                                       "note": e.note, "at": e.timestamp.isoformat()}
+        elif e.event_type == "attribution_corrected":
+            view.corrections.append({**e.data, "by": e.actor, "note": e.note, "at": e.timestamp.isoformat()})
+            view.attribution_review = {"decision": "corrected", "by": e.actor, "role": e.role,
+                                       "note": e.note, "at": e.timestamp.isoformat()}
         elif e.event_type == "recovery_verified":
             view.has_verification = True
         elif e.event_type == "incident_resolved":
@@ -138,7 +159,8 @@ class IncidentService:
               data: dict[str, Any] | None = None) -> DomainEvent:
         return self.store.append(DomainEvent(entity, etype, actor, role, self.clock.now(), note, data or {}))
 
-    def ingest_observation(self, rep: ObserveReport, reading: str) -> dict[str, Any]:
+    def ingest_observation(self, rep: ObserveReport, reading: str, bundle=None,
+                           emergency_pattern: str | None = None) -> dict[str, Any]:
         """Observe stage result -> an incident, or a recorded reason for none."""
         snap = indicator_snapshot(rep)
         if not rep.continue_chain:
@@ -160,15 +182,85 @@ class IncidentService:
         req = rep.sli.requests
         summary = (f"{rep.service}: user-visible error rate {req.error_rate:.2%} "
                    f"(dashboard {req.raw_error_rate:.2%}), burn {rep.burn.single_window_burn:.1f}x")
+        anomalies = [a.as_dict() for a in rep.anomalies]
+        if anomalies and not (rep.burn.pages or rep.burn.tickets):
+            summary = f"{rep.service}: " + "; ".join(a["detail"] for a in anomalies)
         self._emit(inc_id, "incident_detected", *PLATFORM, summary,
                    {"scenario": rep.scenario, "reading": reading, "service": rep.service,
-                    "summary": summary, "severity": sev, "severity_reason": why, "indicator": snap})
+                    "summary": summary, "severity": sev, "severity_reason": why, "indicator": snap,
+                    "anomalies": anomalies})
         self._emit(inc_id, "indicator_computed", *PLATFORM,
                    "; ".join(e.explanation for e in req.effects if e.enabled and e.removed_total)
                    or "no exclusion removed any request; the dashboard and the edge agree",
                    {"indicator": snap, "notes": rep.notes})
-        self._emit(inc_id, "severity_changed", *PLATFORM, why, {"severity": sev})
+        self._emit(inc_id, "severity_changed", *PLATFORM, why + " (preliminary)", {"severity": sev})
+        if bundle is not None:
+            self.run_attribution(inc_id, rep, bundle, reading, emergency_pattern)
         return {"incident": self.get(inc_id).as_dict()}
+
+    def run_attribution(self, inc_id: str, rep: ObserveReport, bundle, reading: str,
+                        emergency_pattern: str | None = None) -> IncidentView:
+        """Attribute stage (processing state). A human confirms or corrects it later."""
+        self._emit(inc_id, "status_changed", *PLATFORM, "correlating evidence",
+                   {"from": "DETECTED", "to": "ATTRIBUTING"})
+        att = attribute(bundle, reading, emergency_pattern).as_dict()
+        impact = blast_radius(bundle, rep.sli.requests, att, rep.anomalies)
+        sev, why = severity(rep.burn, impact, att, rep.anomalies)
+        if att["status"] == "attributed":
+            c = att["cause"]
+            self._emit(inc_id, "cause_attributed", *PLATFORM,
+                       f"{c['object']} {c['field']} {c['previous_value']} -> {c['current_value']} "
+                       f"({c['change_event']})", {"attribution": att})
+        else:
+            self._emit(inc_id, "cause_declined", *PLATFORM, att["narrative"], {"attribution": att})
+        self._emit(inc_id, "blast_radius_measured", *PLATFORM,
+                   f"scope {impact.scope}: {', '.join(impact.services)}", {"impact": impact.as_dict()})
+        self._emit(inc_id, "severity_changed", *PLATFORM, why, {"severity": sev})
+        to = "ATTRIBUTED" if att["status"] == "attributed" else "NEEDS_REVIEW"
+        note = ("cause claimed with evidence and ruled-out alternatives" if to == "ATTRIBUTED"
+                else (att.get("review_question") or "evidence insufficient"))
+        self._emit(inc_id, "status_changed", *PLATFORM, note, {"from": "ATTRIBUTING", "to": to})
+        return self.get(inc_id)
+
+    def review_attribution(self, incident_id: str, decision: str, actor: str, role: str,
+                           note: str = "", correction: dict[str, Any] | None = None) -> IncidentView:
+        """Decision state: a human confirms, rejects or corrects the platform's claim."""
+        view = self.get(incident_id)
+        if decision not in ("confirm", "reject", "correct"):
+            raise ValueError("decision must be confirm, reject or correct")
+        if view.status not in (Status.ATTRIBUTED, Status.NEEDS_REVIEW):
+            raise TransitionError("INVALID_TRANSITION", "the attribution can only be reviewed while the "
+                                  "incident is ATTRIBUTED or NEEDS_REVIEW",
+                                  f"current status is {view.status.value}. State unchanged.", view.status)
+        if decision == "confirm":
+            if view.status != Status.ATTRIBUTED:
+                raise TransitionError("INVALID_TRANSITION", "nothing to confirm: no cause is claimed",
+                                      "supply a correction instead", view.status)
+            self._emit(incident_id, "attribution_confirmed", actor, role, note or "cause confirmed")
+            return self.get(incident_id)
+        if decision == "reject":
+            if not note.strip():
+                raise TransitionError("REASON_REQUIRED", "rejecting an attribution needs a reason",
+                                      "say what is wrong; it is kept in the history", view.status)
+            self._emit(incident_id, "attribution_corrected", actor, role, note,
+                       {"rejected": view.attribution.get("cause") if view.attribution else None})
+            if view.status == Status.ATTRIBUTED:
+                self._emit(incident_id, "status_changed", actor, role, note,
+                           {"from": "ATTRIBUTED", "to": "NEEDS_REVIEW"})
+            return self.get(incident_id)
+        # correct: the operator names the cause; stored for reuse (R14)
+        corr = correction or {}
+        needed = [k for k in ("object", "field") if not corr.get(k)]
+        if needed:
+            raise ValueError(f"a correction needs {', '.join(needed)}")
+        self._emit(incident_id, "attribution_corrected", actor, role, note or "operator correction",
+                   {"correction": corr, "replaced": view.attribution.get("cause") if view.attribution else None})
+        if view.status == Status.NEEDS_REVIEW:
+            self._emit(incident_id, "status_changed", actor, role, "reviewer supplied the cause",
+                       {"from": "NEEDS_REVIEW", "to": "ATTRIBUTING"})
+            self._emit(incident_id, "status_changed", actor, role, "cause supplied by a human",
+                       {"from": "ATTRIBUTING", "to": "ATTRIBUTED"})
+        return self.get(incident_id)
 
     def transition(self, incident_id: str, target: str, actor: str, role: str,
                    reason: str = "") -> IncidentView:
