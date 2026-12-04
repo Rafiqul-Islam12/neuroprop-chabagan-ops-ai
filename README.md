@@ -17,7 +17,8 @@ Kolapata Pay and every service, person and record here are fictional (from the c
 | S0 | Hexagonal skeleton, configuration, fixture loader, architecture test | implemented |
 | S1 | R1: honest SLI with visible exclusions, two independent paths, multi-window burn ladder, error budget, Seed Shuffle | implemented, tested |
 | S2 | HTTP API, event-sourced history (SQLite), incident State machine, persisted configuration, web UI (command center, observe lab, incidents, control panel, audit log) | implemented, tested |
-| S3-S9 | attribution, blast radius, safety chain, execution, agent, guardrails, Part II | proposed (in progress) |
+| S3 | R2 attribution by mechanism with evidence, ruled-out alternatives and honest decline; R3 blast radius, retry amplification, severity; second lens on excluded traffic; human confirm, reject or correct | implemented, tested |
+| S4-S9 | safety chain, execution, verification, agent, guardrails, Part II | proposed (in progress) |
 
 Evidence labels follow statement Section 14D: *implemented*, *simulated*, *measured*, *proposed*.
 
@@ -59,6 +60,7 @@ python -m app.cli sli A --objective 0.99     # change the objective, same stored
 python -m app.cli sli C --disable mesh-local-rate-limit   # see the consequence of a rule
 python -m app.cli all                        # A-H against the organizer's acceptance cases
 python -m app.cli shuffle                    # Seed Shuffle: new random data, same answers
+python -m app.cli why A                      # cause, evidence, ruled out, blast radius, severity
 pytest                                       # core, lifecycle and API tests
 ```
 
@@ -97,6 +99,22 @@ tests/       architecture test, R1 unit tests, acceptance cases, new-seed test
 ```
 
 `tests/test_architecture.py` fails the build if anything in `core/` imports a module that is not in the standard library.
+
+## How R2 and R3 are met (Attribute stage)
+
+**Attribution by mechanism, not recency** (`core/signals.py`, `core/attribution.py`).
+
+1. Metrics, unstructured proxy logs and trace spans are read into typed evidence by their Envoy response flag: `UO` pool overflow, `UH` no healthy upstream, `UT` deadline (504), `URX` retries exhausted, `RL` local rate limit (429), `UC` connection termination, and *genuine* errors seen by both reporters. The constrained upstream comes from the CLIENT span and the cluster name, matched exactly (`fx-rates-service` is never `fx-rates-cache`).
+2. Only changes whose field can produce that failure mode and that target the constrained upstream are candidates (a pool limit for `UO`, a token bucket for `RL`, a canary subset for genuine canary errors). Lowering a limit counts for it; raising one counts against it. A later change to the same field supersedes an earlier one, which is ruled out with that reason.
+3. The cause names object, field, old value, new value and the change event, with metric, log and span evidence that each open from the UI. At least one alternative is ruled out, each with the evidence that rules it out, including the reflex move from the story: restarting or scaling `payments-api`.
+4. If the evidence does not support a specific object, field and value, the platform declines, says what is missing and asks the operator one specific question (scenario D: `ledger-service` returns genuine 503s and no change explains them; the retry change is shown as contributing, not causing).
+5. A generated attribution is not a confirmed one: a human confirms, rejects (with a reason) or corrects it. Corrections are stored for reuse (R14).
+
+**Blast radius, amplification and severity** (`core/impact.py`). Scope is `edge`, `subset:canary`, `pod` or `edge-limiter`, never widened to services that only share a namespace or team. Internal (per-attempt) and user-visible error rates are shown side by side; retry amplification is reported both ways (Part I: internal ÷ user-visible = 3; Section 17: 3 attempts per failed request, load amplification 1.08x), and the budget is charged on user-visible requests only. Severity follows an explainable rule: a declined cause is `UNATTRIBUTED`; a pod or canary subset is `SEV-2`; a page tier, or a fast burn projected to page within five minutes, is `SEV-1`; a ticket tier or slower burn is `SEV-2`; otherwise `SEV-3`. Report count never sets severity.
+
+**Second lens.** Excluding canary and rate-limited traffic keeps the page decision honest, but those are still real users (Section 17 item 9). Canary health, shed rate and replica health are watched as anomalies, so scenario B (corrected) raises a SEV-2 canary incident while the SLO stays inside its objective, and scenario E raises a SEV-2 for the one crashed pod.
+
+**Tiers 3-4 raise tickets, not pages** (Section 17 item 11; the FAQ accepts this as long as every firing tier is a visible, recorded decision).
 
 ## Lifecycle and history (statement Section 9)
 

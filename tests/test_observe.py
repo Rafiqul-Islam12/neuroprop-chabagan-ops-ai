@@ -80,10 +80,20 @@ def test_part1_reading_pages_scenario_a():
     assert rep.burn.single_window_burn == pytest.approx(142)
 
 
-def test_healthy_canary_scenario_ends_chain_in_corrected_reading():
+def test_canary_is_excluded_from_the_slo_but_still_watched():
     rep = run("B", "corrected")
-    assert not rep.continue_chain
-    assert "naive dashboard" in rep.stop_reason
+    assert not rep.burn.pages                                   # the SLO is fine
+    assert rep.continue_chain                                   # the canary is not
+    assert any(a.kind == "canary_failing" for a in rep.anomalies)
+
+
+def test_truly_healthy_window_ends_the_chain():
+    cfg, eff = load_slo("corrected")
+    b = FixtureTelemetry(FIXTURES_DIR, eff).load("B")
+    b.requests = [r for r in b.requests if not r.is_canary]
+    b.metrics = [m for m in b.metrics if m.labels.get("rollout") != "canary"]
+    rep = observe(b, cfg)
+    assert not rep.continue_chain and "inside" in rep.stop_reason
 
 
 def test_changing_objective_recomputes_without_reingest():

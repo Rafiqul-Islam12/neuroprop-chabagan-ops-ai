@@ -57,8 +57,12 @@ def test_resolved_is_unreachable_without_verification():
 
 
 def test_healthy_window_records_a_reason_instead_of_an_incident():
+    cfg, eff = load_slo("corrected")
+    b = FixtureTelemetry(FIXTURES_DIR, eff).load("B")
+    b.requests = [r for r in b.requests if not r.is_canary]
+    b.metrics = [m for m in b.metrics if m.labels.get("rollout") != "canary"]
     s = svc()
-    out = s.ingest_observation(report("B", "corrected"), "corrected")
+    out = s.ingest_observation(observe(b, cfg), "corrected", b)
     assert out["incident"] is None
     assert "inside" in out["reason"]
     assert s.store.events(event_type="observation_no_incident")
