@@ -11,10 +11,12 @@ from functools import lru_cache
 from pathlib import Path
 
 from adapters.clock import SystemClock
+from adapters.cluster_sim import SimulatedCluster
 from adapters.store_sqlite import SqliteEventStore
 from adapters.telemetry_fixture import FixtureTelemetry
 from app.config import FIXTURES_DIR, ROOT, load_yaml
 from core.incidents import IncidentService
+from core.remediation import RemediationConfig, RemediationService
 
 
 def load_dotenv(path: Path = ROOT / ".env") -> None:
@@ -34,6 +36,8 @@ class Runtime:
     incidents: IncidentService
     adapters: dict
     database_url: str
+    cluster: SimulatedCluster = None
+    remediation: RemediationService = None
 
     def telemetry(self, reading: str) -> FixtureTelemetry:
         root = Path(self.adapters.get("fixtures_dir", "fixtures"))
@@ -64,4 +68,18 @@ def get_runtime() -> Runtime:
         url = "sqlite:///data/platform.db"
     store = _store_from_url(url)
     adapters = load_yaml("adapters.yaml")
-    return Runtime(store, IncidentService(store, SystemClock()), adapters, url)
+    incidents = IncidentService(store, SystemClock())
+    rt = Runtime(store, incidents, adapters, url)
+    rt.cluster = SimulatedCluster(store.path)
+    agent = load_yaml("agent.yaml")
+    safety = load_yaml("slo.yaml").get("safety", {})
+    cfg = RemediationConfig(
+        autonomy={**agent.get("autonomy", {}),
+                  "max_actions_per_hour": agent.get("budgets", {}).get("max_actions_per_hour", 3)},
+        hold_minutes=float(safety.get("human_change_hold_minutes", 30)),
+        verify_windows=int(safety.get("verify_hold_windows", 2)),
+        approval_timeout_minutes=float(agent.get("approvals", {}).get("timeout_minutes", 10)),
+        max_identical_plans=int(agent.get("budgets", {}).get("max_identical_plans", 2)),
+        inline_worker=os.environ.get("WORKER_MODE", "inline").strip().lower() != "external")
+    rt.remediation = RemediationService(incidents, rt.cluster, cfg, lambda s, r: rt.telemetry(r).load(s))
+    return rt

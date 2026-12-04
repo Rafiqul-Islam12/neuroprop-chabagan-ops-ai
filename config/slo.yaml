@@ -56,6 +56,7 @@ metric_names:
 
 safety:
   human_change_hold_minutes: 30
+  verify_hold_windows: 2      # consecutive healthy windows before recovery is verified
   emergency_pattern: "^EMERGENCY-"
   self_heal_controllers:
     - { name: argocd, path: infra/mesh, self_heal: true }

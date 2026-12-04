@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from app.config import clear_settings, load_settings, load_slo, load_yaml, save_settings
 from app.runtime import get_runtime
 from core.lifecycle import TransitionError
+from core.remediation import ActionRefused, PermissionDenied
 from core.sli.observe import observe
 
 app = FastAPI(
@@ -51,6 +52,19 @@ async def _transition_error(_: Request, exc: TransitionError):
     return JSONResponse(status_code=409, content={
         "error": exc.code, "message": exc.message, "detail": exc.detail,
         "current_status": exc.current.value})
+
+
+@app.exception_handler(ActionRefused)
+async def _action_refused(_: Request, exc: ActionRefused):
+    return JSONResponse(status_code=409, content={
+        "error": exc.code, "message": exc.message, "detail": exc.detail,
+        "current_status": exc.current.value, "guards": exc.guards})
+
+
+@app.exception_handler(PermissionDenied)
+async def _forbidden(_: Request, exc: PermissionDenied):
+    return JSONResponse(status_code=403, content={"error": "FORBIDDEN", "message": exc.message,
+                                                  "detail": exc.detail})
 
 
 def _not_found(what: str, ident: str) -> ApiError:
@@ -92,6 +106,8 @@ def ready():
     fixtures_ok = bool(rt.telemetry("part1").list_scenarios())
     body = {"ready": store_ok and fixtures_ok, "instance": INSTANCE,
             "dependencies": {"audit_store": {"ok": store_ok, "url": rt.database_url},
+                             "cluster": {"ok": rt.cluster.ping(), "adapter": rt.cluster.name},
+                             "outbox": rt.store.outbox_stats(),
                              "telemetry": {"ok": fixtures_ok, "adapter": rt.adapters.get("telemetry")}}}
     return JSONResponse(status_code=200 if body["ready"] else 503, content=body)
 
@@ -216,6 +232,7 @@ def replay(scenario: str, body: ReplayIn):
 
 @app.get("/incidents", tags=["incidents"])
 def list_incidents(status: Optional[str] = None, severity: Optional[str] = None):
+    get_runtime().remediation.tick()
     items = [v.as_dict(with_history=False) for v in get_runtime().incidents.list()]
     if status:
         items = [i for i in items if i["status"] == status]
@@ -226,6 +243,7 @@ def list_incidents(status: Optional[str] = None, severity: Optional[str] = None)
 
 @app.get("/incidents/{incident_id}", tags=["incidents"])
 def get_incident(incident_id: str):
+    get_runtime().remediation.tick()
     try:
         return get_runtime().incidents.get(incident_id).as_dict()
     except KeyError as exc:
@@ -336,10 +354,132 @@ def recent_events(limit: int = Query(50, ge=1, le=500)):
     return [e.as_dict() for e in reversed(get_runtime().store.events(limit=limit))]
 
 
+# ---------------------------------------------------------------- decide, remediate, verify
+
+class ActorIn(BaseModel):
+    actor: str = "operator"
+    role: str = "sre"
+
+
+@app.post("/incidents/{incident_id}/plans", tags=["remediate"])
+def create_plan(incident_id: str, body: ActorIn):
+    """Build a plan from the recovery ladder and run the safety chain on the recommended step."""
+    try:
+        return get_runtime().remediation.propose(incident_id, body.actor, body.role).as_dict()
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+
+
+class ApprovalIn(BaseModel):
+    action_id: str
+    decision: str = Field(..., pattern="^(approve|reject|escalate)$")
+    actor: str = "operator"
+    role: str = "sre"
+    note: str = ""
+
+
+@app.post("/incidents/{incident_id}/approvals", tags=["remediate"])
+def approvals(incident_id: str, body: ApprovalIn):
+    """Approve, reject or escalate one action. Only sre or platform may approve (403 otherwise)."""
+    try:
+        return get_runtime().remediation.decide(incident_id, body.action_id, body.decision, body.actor,
+                                                body.role, body.note).as_dict()
+    except KeyError as exc:
+        raise _not_found("incident or action", f"{incident_id}/{body.action_id}") from exc
+    except ValueError as exc:
+        raise ApiError(422, "INVALID_INPUT", str(exc)) from exc
+
+
+class ActionIn(BaseModel):
+    plan_id: Optional[str] = None
+    action_id: Optional[str] = None
+    action: Optional[str] = None
+    target: Optional[str] = None
+    actor: Optional[str] = None
+    role: str = "sre"
+    idempotency_key: Optional[str] = None
+
+
+@app.post("/incidents/{incident_id}/actions", tags=["remediate"])
+def actions(incident_id: str, body: ActionIn):
+    """Execute an approved action. Idempotent: the same key returns the original outcome (200)."""
+    try:
+        return get_runtime().remediation.execute(incident_id, body.model_dump(exclude={"role"}), body.role)
+    except KeyError as exc:
+        raise _not_found("incident, plan or action", str(exc).strip("'")) from exc
+    except ValueError as exc:
+        raise ApiError(422, "INVALID_INPUT", str(exc), "send plan_id, action_id, action, actor and "
+                                                       "idempotency_key") from exc
+
+
+@app.post("/incidents/{incident_id}/verification", tags=["remediate"])
+def verification(incident_id: str, body: ActorIn):
+    """Check cause removed and symptom resolved over the hold period (simulated windows)."""
+    try:
+        return get_runtime().remediation.verify(incident_id, body.actor, body.role).as_dict()
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+
+
+class EscalationIn(BaseModel):
+    actor: str = "operator"
+    role: str = "sre"
+    reason: str = Field(..., min_length=3)
+
+
+@app.post("/incidents/{incident_id}/escalation", tags=["remediate"])
+def escalation(incident_id: str, body: EscalationIn):
+    try:
+        return get_runtime().remediation.escalate(incident_id, body.actor, body.role, body.reason).as_dict()
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+
+
+@app.get("/incidents/{incident_id}/cluster", tags=["remediate"])
+def incident_cluster(incident_id: str):
+    """The simulated cluster as this incident sees it: live values, owner, change history."""
+    rt = get_runtime()
+    try:
+        view = rt.incidents.get(incident_id)
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+    rt.remediation._seed(view)
+    from adapters.cluster_sim import predict_flap
+    flap = None
+    ctl = next((c for c in (view.attribution or {}).get("controllers", []) if c.get("self_heal")), None)
+    if ctl:
+        rate = (view.indicator or {}).get("error_rate", 0)
+        flap = predict_flap(ctl, rate, 0.0007)
+    return {"incident": incident_id, "label": "simulated", "objects": rt.cluster.state(incident_id),
+            "history": rt.cluster.history(incident_id), "flap_prediction": flap}
+
+
+@app.get("/approvals", tags=["remediate"])
+def pending_approvals():
+    rt = get_runtime()
+    rt.remediation.tick()
+    out = []
+    for v in rt.incidents.list():
+        if v.status.value == "AWAITING_APPROVAL" and v.approval_request:
+            step = next((s for s in (v.plan or {}).get("steps", []) if s["id"] == v.approval_request["step"]), None)
+            out.append({"incident": v.id, "severity": v.severity, "summary": v.summary, "step": step,
+                        "request": v.approval_request,
+                        "approved": bool(step and step["fingerprint"] in v.approvals)})
+    return out
+
+
+@app.get("/revisions", tags=["directory"])
+def revisions(scenario: str = "A", reading: str = Query("part1", pattern="^(part1|corrected)$")):
+    b = _bundle(scenario, reading)
+    return [{**{k: v for k, v in r.__dict__.items() if k != "extra"}, "committed_at": r.committed_at.isoformat(),
+             **r.extra} for r in b.revisions]
+
+
 @app.post("/admin/reset", tags=["platform"])
 def admin_reset():
     """Demo data reset (README). Clears history and Control Panel settings."""
     get_runtime().store.reset()
+    get_runtime().cluster.reset()
     clear_settings()
     return {"reset": True}
 
