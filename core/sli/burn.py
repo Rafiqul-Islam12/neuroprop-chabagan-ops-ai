@@ -75,6 +75,10 @@ class BurnEvaluation:
         return any(t.fires and t.action == "page" for t in self.tiers)
 
     @property
+    def tickets(self) -> bool:
+        return any(t.fires and t.action != "page" for t in self.tiers)
+
+    @property
     def fired_tiers(self) -> list[int]:
         return [t.tier for t in self.tiers if t.fires]
 
@@ -84,9 +88,10 @@ class BurnEvaluation:
             "long_window_fill": self.fill,
             "single_window_burn": self.single_window_burn,
             "pages": self.pages,
+            "tickets": self.tickets,
             "fired_tiers": self.fired_tiers,
             "seconds_to_page": self.seconds_to_page,
-            "tiers": [{"tier": t.tier, "factor": t.factor, "fires": t.fires, "reason": t.reason,
+            "tiers": [{"tier": t.tier, "factor": t.factor, "fires": t.fires, "reason": t.reason, "action": t.action,
                        "long": t.long.__dict__, "short": t.short.__dict__} for t in self.tiers],
             "budget": self.budget.__dict__,
             "notes": self.notes,

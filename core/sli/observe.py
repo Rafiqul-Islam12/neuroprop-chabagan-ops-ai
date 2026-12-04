@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.impact import Anomaly, detect_anomalies
 from core.models import TelemetryBundle
 from core.sli.burn import BurnEvaluation, evaluate_burn
 from core.sli.config import SLOConfig
@@ -26,6 +27,7 @@ class ObserveReport:
     continue_chain: bool
     stop_reason: str | None
     notes: list[str] = field(default_factory=list)
+    anomalies: list[Anomaly] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -37,6 +39,7 @@ class ObserveReport:
             "continue_chain": self.continue_chain,
             "stop_reason": self.stop_reason,
             "notes": self.notes,
+            "anomalies": [a.as_dict() for a in self.anomalies],
         }
 
 
@@ -58,10 +61,11 @@ def observe(bundle: TelemetryBundle, cfg: SLOConfig, service: str = "payments-ap
     if bundle.errata:
         notes.append(f"errata: {bundle.errata}")
 
-    if burn.pages:
+    anomalies = detect_anomalies(bundle, main)
+    if burn.pages or burn.tickets:
         cont, reason = True, None
         top = cfg.ladder[0]
-        if burn.single_window_burn < top.factor:
+        if burn.pages and burn.single_window_burn < top.factor:
             fired = ", ".join(str(t) for t in burn.fired_tiers)
             days = slo.window_days / burn.single_window_burn if burn.single_window_burn else 0
             notes.append(
@@ -73,6 +77,11 @@ def observe(bundle: TelemetryBundle, cfg: SLOConfig, service: str = "payments-ap
         if burn.seconds_to_page is not None:
             notes.append(f"no tier pages yet; if the current rate holds, tier paging in about "
                          f"{burn.seconds_to_page} s")
+    elif anomalies:
+        cont = True
+        reason = None
+        notes.append("the user-visible indicator is inside the objective, but excluded or partial "
+                     "traffic is unhealthy: " + "; ".join(a.detail for a in anomalies))
     else:
         cont = False
         reason = (f"user-visible error rate {main.error_rate:.2%} is inside the "
@@ -80,4 +89,7 @@ def observe(bundle: TelemetryBundle, cfg: SLOConfig, service: str = "payments-ap
                   f"nothing user-visible to page on")
         if naive >= cfg.ladder[0].factor:
             reason += f" - the naive dashboard reading would have paged at {naive:.0f}x"
-    return ObserveReport(bundle.scenario, service, sli, burn, naive, cont, reason, notes)
+    if burn.tickets and not burn.pages:
+        notes.append("ticket tier(s) " + ", ".join(str(t.tier) for t in burn.tiers if t.fires) +
+                     " fire: recorded as a ticket, not a page")
+    return ObserveReport(bundle.scenario, service, sli, burn, naive, cont, reason, notes, anomalies)
