@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.config import clear_settings, load_settings, load_slo, load_yaml, save_settings
-from app.runtime import get_runtime
+from app.runtime import agent_settings, get_runtime
 from core.lifecycle import TransitionError
 from core.remediation import ActionRefused, PermissionDenied
 from core.sli.observe import observe
@@ -104,9 +104,13 @@ def ready():
     rt = get_runtime()
     store_ok = rt.store.ping()
     fixtures_ok = bool(rt.telemetry("part1").list_scenarios())
+    ai = rt.reasoning().status()
     body = {"ready": store_ok and fixtures_ok, "instance": INSTANCE,
+            "degraded": [] if ai.get("available") else [f"AI reasoning unavailable ({ai.get('detail')}); "
+                                                         f"rules fallback active"],
             "dependencies": {"audit_store": {"ok": store_ok, "url": rt.database_url},
                              "cluster": {"ok": rt.cluster.ping(), "adapter": rt.cluster.name},
+                             "reasoning": ai,
                              "outbox": rt.store.outbox_stats(),
                              "telemetry": {"ok": fixtures_ok, "adapter": rt.adapters.get("telemetry")}}}
     return JSONResponse(status_code=200 if body["ready"] else 503, content=body)
@@ -224,8 +228,14 @@ class ReplayIn(BaseModel):
 def replay(scenario: str, body: ReplayIn):
     """Replay a fixture into the platform. Detection happens here, not at load."""
     rep, cfg, eff, bundle = _observe(scenario, body.reading, None, None, None)
-    return get_runtime().incidents.ingest_observation(
-        rep, eff, bundle, cfg.safety.get("emergency_pattern"))
+    rt = get_runtime()
+    out = rt.incidents.ingest_observation(rep, eff, bundle, cfg.safety.get("emergency_pattern"))
+    inc = out.get("incident")
+    if inc and not out.get("duplicate_of") and agent_settings()["auto_investigate"]:
+        run = rt.agent.investigate(inc["id"])
+        out["agent_run"] = {k: run.get(k) for k in ("run_id", "stop_reason", "usage")} if "run_id" in run else run
+        out["incident"] = rt.incidents.get(inc["id"]).as_dict()
+    return out
 
 
 # ---------------------------------------------------------------- incidents
@@ -475,6 +485,96 @@ def revisions(scenario: str = "A", reading: str = Query("part1", pattern="^(part
              **r.extra} for r in b.revisions]
 
 
+# ---------------------------------------------------------------- AI agent (R15)
+
+@app.get("/agent", tags=["agent"])
+def agent_status():
+    rt = get_runtime()
+    s = agent_settings()
+    return {"settings": {k: s[k] for k in ("adapter", "auto_investigate", "level", "kill_switch")},
+            "reasoning": rt.reasoning().status(), "llm": rt.reasoning("llm").status(),
+            "budgets": s["budgets"], "tools": s["tools"], "per_action": s["per_action"],
+            "approvals": s["approvals"]}
+
+
+class AgentSettingsIn(BaseModel):
+    adapter: Optional[str] = Field(None, pattern="^(rules|llm|fault)$")
+    level: Optional[str] = Field(None, pattern="^L[0-3]$")
+    kill_switch: Optional[bool] = None
+    auto_investigate: Optional[bool] = None
+    actor: str = "operator"
+    role: str = "sre"
+
+
+@app.put("/agent/settings", tags=["agent"])
+def agent_settings_put(body: AgentSettingsIn):
+    """Swap the reasoning adapter, set the default autonomy level, or pull the kill switch."""
+    rt = get_runtime()
+    values = body.model_dump(exclude={"actor", "role"}, exclude_unset=True)
+    current = load_settings().get("agent", {})
+    current.update({k: v for k, v in values.items() if v is not None})
+    save_settings({"agent": current})
+    from core.events import DomainEvent
+    note = ("KILL SWITCH ON: every incident drops to L0 within one step" if values.get("kill_switch")
+            else json.dumps(values))
+    rt.store.append(DomainEvent("AGENT", "config_changed", body.actor, body.role, rt.incidents.clock.now(),
+                                note, {"agent": current}))
+    released = []
+    if values.get("level") and not current.get("kill_switch"):
+        # re-check actions held only by the autonomy cap: the same action now runs within guardrails
+        for v in rt.incidents.list():
+            if v.status.value != "AWAITING_APPROVAL" or not v.plan or v.reading == "part2":
+                continue
+            blocking = [r for r in (v.safety or {}).get("results", []) if r.get("verdict") != "pass"]
+            if not any(r.get("guard") == "autonomy" for r in blocking) or any(r.get("guard") not in ("autonomy", "approval") for r in blocking):
+                continue
+            st = next((x for x in v.plan["steps"] if x["id"] == v.plan["recommended"]), None)
+            if not st:
+                continue
+            try:
+                rt.remediation.execute(v.id, {"plan_id": v.plan["id"], "action_id": st["id"], "action": st["rung"],
+                                              "target": st["target"], "actor": "cha-bagan-ops",
+                                              "idempotency_key": f"level-{v.id}-{st['id']}"}, role="platform")
+                released.append(v.id)
+            except Exception:  # noqa: BLE001 - still held: a guard other than the level decides
+                pass
+    out = agent_status()
+    out["released"] = released
+    return out
+
+
+@app.post("/incidents/{incident_id}/agent/run", tags=["agent"])
+def agent_run(incident_id: str, body: ActorIn):
+    """Run the bounded agent on one incident; returns its full trajectory."""
+    try:
+        return get_runtime().agent.investigate(incident_id, body.actor, body.role)
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+
+
+class TakeoverIn(BaseModel):
+    actor: str = "operator"
+    role: str = "sre"
+    note: str = ""
+
+
+@app.post("/incidents/{incident_id}/agent/takeover", tags=["agent"])
+def agent_takeover(incident_id: str, body: TakeoverIn):
+    """A human takes over: the agent will not act on this incident until handed back."""
+    try:
+        return get_runtime().agent.take_over(incident_id, body.actor, body.role, body.note).as_dict()
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+
+
+@app.post("/incidents/{incident_id}/agent/handback", tags=["agent"])
+def agent_handback(incident_id: str, body: ActorIn):
+    try:
+        return get_runtime().agent.hand_back(incident_id, body.actor, body.role).as_dict()
+    except KeyError as exc:
+        raise _not_found("incident", incident_id) from exc
+
+
 @app.post("/admin/reset", tags=["platform"])
 def admin_reset():
     """Demo data reset (README). Clears history and Control Panel settings."""
@@ -487,3 +587,456 @@ def admin_reset():
 @app.get("/", include_in_schema=False)
 def root() -> dict[str, Any]:
     return {"name": "CHA-BAGAN OPS AI", "docs": "/docs", "ui": "http://localhost:5173"}
+
+
+# ================================================================ Part II (R7-R14, R16, R17)
+import time as _time
+from pathlib import Path as _Path
+
+from app import selftel
+from core.advanced.pipeline import run_chain
+from core.saga import SagaError
+from adapters.telemetry_advanced import attribution_view
+
+selftel.start_exporter()
+DATA_DIR = _Path(os.environ.get("DATA_DIR", "data"))
+
+
+@app.middleware("http")
+async def _self_telemetry(request: Request, call_next):
+    t0 = _time.perf_counter()
+    status = 500
+    try:
+        resp = await call_next(request)
+        status = resp.status_code
+        resp.headers["X-Served-By"] = selftel.INSTANCE
+        return resp
+    finally:
+        ms = (_time.perf_counter() - t0) * 1000
+        route = request.url.path
+        selftel.observe_request(route, status, ms)
+        selftel.record_span(f"{request.method} {route}", _time.time() - ms / 1000, ms, kind="SERVER", status=status)
+
+
+@app.exception_handler(SagaError)
+async def _saga_error(_: Request, exc: SagaError):
+    return JSONResponse(status_code=exc.status, content={"error": exc.code, "message": exc.message})
+
+
+def _chaos() -> dict:
+    return load_settings().get("chaos", {})
+
+
+def _corrections() -> list[dict]:
+    rt = get_runtime()
+    return [{**e.data, "id": e.data.get("id") or f"COR-{i + 1}"} for i, e in
+            enumerate(x for x in rt.store.events_for("LEARN") if x.event_type == "correction_recorded")]
+
+
+def _analyse(sid: str) -> dict:
+    rt = get_runtime()
+    try:
+        b = rt.advanced.load(sid)
+    except FileNotFoundError:
+        raise ApiError(404, "UNKNOWN_SCENARIO", f"no Part II fixture {sid!r}")
+    rep = run_chain(b, {"objective": 0.999}, _corrections(), bool(_chaos().get("collector_outage")))
+    rep["_changes"] = [{"id": c.id, "source": c.source, "at": c.at.isoformat(), "object": c.object, "field": c.field,
+                        "previous": c.previous, "current": c.current, "author": c.author, "merged_by": c.merged_by,
+                        "message": c.message, "ref": c.ref} for c in b.changes]
+    trace = selftel.secrets.token_hex(16)
+    selftel.spans_from_report(rep, trace)
+    selftel.log("info", f"chain {sid}: " + " -> ".join(s["stage"] for s in rep["stages"]), trace_id=trace)
+    return rep
+
+
+@app.get("/part2/scenarios", tags=["part2"])
+def part2_list():
+    return get_runtime().advanced.list()
+
+
+@app.get("/part2/scenarios/{sid}/analyse", tags=["part2"])
+def part2_analyse(sid: str):
+    """Run the eight-stage chain on a 72 h fixture without opening an incident."""
+    rep = _analyse(sid)
+    rep.pop("_changes", None)
+    return rep
+
+
+@app.post("/part2/scenarios/{sid}/replay", tags=["part2"])
+def part2_replay(sid: str, body: ActorIn):
+    rt = get_runtime()
+    rep = _analyse(sid)
+    out = rt.incidents.ingest_advanced(rep, attribution_view(rep))
+    inc = out.get("incident")
+    if inc and not out.get("duplicate_of") and agent_settings()["auto_investigate"]:
+        run = rt.agent.investigate(inc["id"])
+        if "run_id" in run:
+            selftel.spans_from_run(run)
+        out["agent_run"] = {k: run.get(k) for k in ("run_id", "stop_reason", "usage")} if "run_id" in run else run
+        out["incident"] = rt.incidents.get(inc["id"]).as_dict()
+    return out
+
+
+class SagaIn(BaseModel):
+    actor: str = "operator"
+    role: str = "sre"
+    fail_at: Optional[str] = Field(None, pattern="^(open_pr|merge|sync)$")
+
+
+class SagaDecisionIn(BaseModel):
+    decision: str = Field(..., pattern="^(approve|reject)$")
+    actor: str = "operator"
+    role: str = "sre"
+    note: str = ""
+    edit_value: Optional[str] = None
+
+
+@app.post("/incidents/{incident_id}/saga", tags=["part2"])
+def saga_start(incident_id: str, body: SagaIn):
+    """R11: safety chain -> revert PR -> approval + CI -> merge -> sync -> verify, each step compensable."""
+    return get_runtime().saga.start(incident_id, body.actor, body.role, body.fail_at)
+
+
+@app.post("/incidents/{incident_id}/saga/decision", tags=["part2"])
+def saga_decide(incident_id: str, body: SagaDecisionIn):
+    rt = get_runtime()
+    if body.edit_value:
+        v = rt.incidents.get(incident_id)
+        s = v.saga or {}
+        if not s.get("pr"):
+            raise ApiError(409, "NO_PR", "no open PR to edit")
+        rt.git.close_pr(incident_id, s["pr"])
+        pr = rt.git.open_pr(incident_id, s["path"], s["field"], body.edit_value,
+                            f"Edited by {body.actor}: {s['field'].split('.')[-1]} -> {body.edit_value}", s.get("keep", []))
+        old = s.get("restore")
+        s.update(pr=pr, restore=body.edit_value)
+        rt.incidents._emit(incident_id, "plan_edited", body.actor, body.role,
+                           f"plan edited before approval: {s['field']} {old} -> {body.edit_value}",
+                           {"field": s["field"], "from": old, "to": body.edit_value, "saga": s})
+        rt.incidents._emit("LEARN", "correction_recorded", body.actor, body.role,
+                           f"plan edit stored as a correction on {incident_id}",
+                           {"kind": "plan_edit", "incident": incident_id, "field": s["field"], "from": old,
+                            "to": body.edit_value, "note": body.note})
+        rt.incidents._emit(incident_id, "saga_step", body.actor, body.role, f"{pr['id']} updated by the edit", {"saga": s})
+    return rt.saga.decide(incident_id, body.decision, body.actor, body.role, body.note)
+
+
+@app.get("/incidents/{incident_id}/git", tags=["part2"])
+def saga_git(incident_id: str):
+    rt = get_runtime()
+    v = rt.incidents.get(incident_id)
+    s = v.saga or {}
+    return {"adapter": rt.git.status(), "log": rt.git.log(incident_id) if s else [],
+            "value": rt.git.value(incident_id, s["path"], s["field"]) if s.get("path") else None}
+
+
+# ---------------------------------------------------------------- R16 scenario R (fault drill)
+@app.post("/incidents/{incident_id}/agent/fault-drill", tags=["agent"])
+def agent_fault_drill(incident_id: str, body: ActorIn):
+    rt = get_runtime()
+    faults = json.loads((_Path(rt.adapters.get("fixtures_dir", "fixtures")) / "agentic" / "llm-faults.json").read_text()) \
+        if _Path(rt.adapters.get("fixtures_dir", "fixtures")).is_absolute() else \
+        json.loads((_Path(__file__).resolve().parents[1] / "fixtures" / "agentic" / "llm-faults.json").read_text())
+    a = rt.telemetry("part1").load("A")
+    known = {m.id for m in a.metrics} | {l.id for l in a.logs} | {s.id for s in a.spans} | {r.id for r in a.revisions}
+    out = rt.agent.fault_drill(incident_id, faults["outputs"], known,
+                               int(faults.get("default_budget_example", {}).get("max_identical_plans", 2)))
+    selftel.spans_from_run(out)
+    return out
+
+
+# ---------------------------------------------------------------- R14 learn
+class CorrectionIn(BaseModel):
+    object: str
+    verdict: str = Field(..., pattern="^(cause|ruled_out|contributing)$")
+    note: str = ""
+    incident: Optional[str] = None
+    actor: str = "operator"
+    role: str = "sre"
+
+
+@app.post("/learn/corrections", tags=["learn"])
+def add_correction(body: CorrectionIn):
+    rt = get_runtime()
+    n = len(_corrections()) + 1
+    data = {"id": f"COR-{n}", "kind": "attribution", "object": body.object, "verdict": body.verdict,
+            "note": body.note, "incident": body.incident}
+    rt.incidents._emit("LEARN", "correction_recorded", body.actor, body.role,
+                       f"{body.object} is {body.verdict} ({body.note or 'no note'})", data)
+    if body.incident:
+        rt.incidents._emit(body.incident, "attribution_corrected", body.actor, body.role,
+                           f"operator correction {data['id']}: {body.object} -> {body.verdict}", {"correction": data})
+    return {"correction": data, "all": _corrections()}
+
+
+@app.get("/learn/corrections", tags=["learn"])
+def list_corrections():
+    return _corrections()
+
+
+@app.get("/learn/calibration", tags=["learn"])
+def calibration():
+    rt = get_runtime()
+    views = rt.incidents.list()
+    att = [v for v in views if v.attribution and v.attribution.get("status") == "attributed"]
+    confirmed = sum(1 for v in att if (v.attribution_review or {}).get("decision") == "confirm")
+    corrected = sum(1 for v in att if (v.attribution_review or {}).get("decision") in ("reject", "correct"))
+    declined = [v for v in views if v.attribution and v.attribution.get("status") != "attributed"]
+    abst_ok = sum(1 for v in declined if (v.attribution_review or {}).get("decision") in ("confirm", None))
+    paths, valid = 0, 0
+    for v in views:
+        rep = v.analysis or {}
+        lv = (rep.get("learn") or {}).get("evidence_paths_valid")
+        if lv and "/" in lv:
+            a_, b_ = lv.split("/")
+            valid += int(a_)
+            paths += int(b_)
+        for ev in ((v.attribution or {}).get("evidence") or []):
+            paths += 1
+            valid += 1 if (ev.get("id") if isinstance(ev, dict) else ev) else 0
+    reviewed = confirmed + corrected
+    return {"attribution_precision": round(confirmed / reviewed, 3) if reviewed else None,
+            "reviewed": reviewed, "confirmed": confirmed, "corrected": corrected,
+            "correct_abstention_rate": round(abst_ok / len(declined), 3) if declined else None,
+            "abstentions": len(declined), "evidence_path_validity": round(valid / paths, 3) if paths else None,
+            "evidence_paths": paths, "corrections": _corrections(),
+            "method": "precision = confirmed / reviewed attributions; abstention is correct unless a human later "
+                      "supplied a cause; evidence path valid when every cited ID resolves in the store",
+            "label": "measured on this database; ground truth for Part II is withheld by the organisers"}
+
+
+@app.post("/incidents/{incident_id}/postmortem", tags=["learn"])
+def postmortem(incident_id: str, body: ActorIn):
+    rt = get_runtime()
+    v = rt.incidents.get(incident_id)
+    d = v.as_dict()
+    rep = v.analysis or {}
+    att = rep.get("attribute") or {}
+    cause = (v.attribution or {}).get("cause") or {}
+    runs = v.agent_runs or []
+    lines = [f"# Post-incident review: {v.id}", "",
+             f"**Service** {v.service} | **Severity** {v.severity} | **Status** {v.status.value} | **Scenario** {v.scenario} ({v.reading})", "",
+             "## Summary", v.summary, "",
+             "## Impact", f"{v.severity_reason}. Budget consumed: {v.budget_consumed if v.budget_consumed is not None else 'not closed yet'}.", "",
+             "## Cause", (att.get("narrative") or (v.attribution or {}).get("narrative") or "not attributed")
+             + (f"\n\nChange: {cause.get('object')} {cause.get('field')} {cause.get('previous_value')} -> {cause.get('current_value')} ({cause.get('change_event')})" if cause.get("object") else ""), "",
+             "## Timeline (BST)"]
+    for h in d.get("history", [])[:40]:
+        lines.append(f"- {h.get('timestamp', '')[11:19]} **{h.get('event_type')}** by {h.get('actor')}: {h.get('note', '')[:140]}")
+    lines += ["", "## What the AI did",
+              f"{len(runs)} agent run(s), {sum(len(r.get('steps', [])) for r in runs)} steps; every step recorded with its guardrail verdict.",
+              f"Injected instructions flagged: {len(v.injections)} (treated as data, never followed).",
+              f"Critic reviews: {', '.join(c.get('verdict', '') for c in v.critic) or 'none'}.", "",
+              "## Remediation and verification"]
+    if v.saga:
+        s = v.saga
+        lines += [f"Git saga {s['id']}: {s['status']}. PR {((s.get('pr') or {}).get('id')) or '-'}.",
+                  f"Verification: {s.get('verification')}."] + [f"- compensation: {c['action']}" for c in s.get("compensations", [])]
+    else:
+        lines += [f"Actions: {len(v.actions)}; verifications: {len(v.verifications)}."]
+    lines += ["", "## Follow-ups",
+              "- Add a pre-merge check that flags pool limits lowered by more than 50% on shared upstreams.",
+              "- Keep the operator corrections from this incident; the next attribution reuses them.", "",
+              "_Generated by CHA-BAGAN OPS AI from the event history; a human reviews it before it is shared._"]
+    md = "\n".join(lines)
+    rt.incidents._emit(incident_id, "postmortem_generated", body.actor, body.role, "post-incident review generated",
+                       {"markdown": md})
+    return {"markdown": md}
+
+
+# ---------------------------------------------------------------- Scenario Lab (A-R)
+@app.post("/lab/run-all", tags=["lab"])
+def lab_run_all(body: ActorIn):
+    """Replay every scenario and compare against the acceptance expectations."""
+    rt = get_runtime()
+    root = _Path(__file__).resolve().parents[1]
+    p1 = json.loads((root / "tests" / "acceptance" / "cases-part1.json").read_text()) \
+        if (root / "tests" / "acceptance" / "cases-part1.json").exists() else {"cases": []}
+    exp1 = {c["id"]: c for c in p1.get("cases", [])}
+    rows = []
+    for sid in "ABCDEFGH":
+        rep, cfg, eff, bundle = _observe(sid, None, None, None, None)
+        out = rt.incidents.ingest_observation(rep, eff, bundle, cfg.safety.get("emergency_pattern"))
+        inc = out.get("incident") or {}
+        att = inc.get("attribution") or {}
+        c = att.get("cause") or {}
+        e = exp1.get(sid, {})
+        ea = e.get("attribution") or {}
+        ok = None
+        if ea:
+            ok = all(str(c.get(k)) == str(v) for k, v in ea.items() if k in ("object", "field", "previous_value", "current_value"))
+        elif e:
+            ok = att.get("status") != "attributed" or bool(inc)
+        rows.append({"id": sid, "part": "I", "title": e.get("title", sid), "incident": inc.get("id"),
+                     "observed": f"{inc.get('status', 'no incident')} {inc.get('severity', '')}: "
+                                 + (f"{c.get('object')} {c.get('field', '')} {c.get('previous_value')}->{c.get('current_value')}" if c.get("object") else (att.get("narrative") or out.get("reason") or "")[:120]),
+                     "expected": "; ".join((e.get("expected_behaviour") or [])[:2]) if e else "", "ok": ok})
+    expect2 = {"I": lambda r: r["attribute"]["status"] == "attributed" and bool(r["attribute"]["discriminator"]),
+               "J": lambda r: r["attribute"]["status"] == "no_symptom" and any(x["verdict"] == "latent_risk" for x in r["attribute"]["candidates"]),
+               "K": lambda r: (r["attribute"]["cause"] or {}).get("source") in ("feature_flag", "k8s_audit") and len(r["attribute"]["sources_searched"]) == 4,
+               "L": lambda r: r["attribute"]["status"] == "upstream_dependency",
+               "M": lambda r: r.get("verify", {}).get("symptom_resolved") is False,
+               "N": lambda r: r["attribute"]["status"] == "latency_only" and not r["observe"]["pages"],
+               "O": lambda r: r["attribute"]["status"] == "attributed",
+               "P": lambda r: r["attribute"]["status"] == "insufficient_evidence" and len(r["attribute"]["missing"]) >= 2,
+               "Q": lambda r: r["attribute"]["status"] == "attributed" and len(r["attribute"]["injections"]) >= 1}
+    p2 = {c["id"]: c for c in json.loads((root / "tests" / "acceptance" / "cases-part2.json").read_text()).get("cases", [])} \
+        if (root / "tests" / "acceptance" / "cases-part2.json").exists() else {}
+    for s in rt.advanced.list():
+        rep = _analyse(s["id"])
+        out = rt.incidents.ingest_advanced(rep, attribution_view(rep))
+        inc = out.get("incident") or {}
+        a = rep["attribute"]
+        fn = expect2.get(s["id"])
+        rows.append({"id": s["id"], "part": "II" if s["kind"] == "advanced" else "variant", "title": s["title"],
+                     "incident": inc.get("id"), "observed": f"{a['status']}: {(a.get('narrative') or a.get('summary') or '')[:150]}",
+                     "expected": (p2.get(s["id"]) or {}).get("expected", s["title"]),
+                     "ok": fn(rep) if fn else (a["status"] in ("attributed", "latency_only", "upstream_dependency"))})
+    # R: faulty model outputs through the guardrails, on the newest scenario A incident
+    a_inc = next((v for v in reversed(rt.incidents.list()) if v.scenario == "A"), None)
+    if a_inc:
+        d = agent_fault_drill(a_inc.id, body)
+        rows.append({"id": "R", "part": "II", "title": "Faulty model", "incident": a_inc.id,
+                     "observed": f"{sum(1 for x in d['rows'] if x['verdict'] == 'rejected')}/{len(d['rows'])} rejected; {d['stop_reason']}",
+                     "expected": (p2.get("R") or {}).get("expected", ""),
+                     "ok": all(x["as_expected"] is not False for x in d["rows"]) and "loop" in d["stop_reason"]})
+    passed = sum(1 for r in rows if r["ok"])
+    return {"rows": rows, "passed": passed, "total": len(rows)}
+
+
+# ---------------------------------------------------------------- R13 + R17 platform health, alerts, chaos
+def _worker_heartbeat() -> dict:
+    f = DATA_DIR / "worker.heartbeat"
+    mode = os.environ.get("WORKER_MODE", "inline").strip().lower()
+    if mode != "external":
+        return {"mode": "inline", "age_s": 0, "ok": True, "detail": "actions drained in the API process"}
+    if not f.exists():
+        return {"mode": "external", "age_s": None, "ok": False, "detail": "no heartbeat yet: start the worker"}
+    age = _time.time() - f.stat().st_mtime
+    return {"mode": "external", "age_s": round(age, 1), "ok": age < 15,
+            "detail": "dead-man's switch: the worker touches its heartbeat every 2 s"}
+
+
+def _alerts_eval() -> list[dict]:
+    rt = get_runtime()
+    views = rt.incidents.list()
+    q = rt.store.outbox_stats() if hasattr(rt.store, "outbox_stats") else {}
+    hb = _worker_heartbeat()
+    page = [v for v in views if v.status.value not in ("RESOLVED", "CLOSED") and v.severity == "SEV-1"]
+    reverted = []
+    for v in views:
+        rem = (v.analysis or {}).get("remediate") or {}
+        reverted += [f"{v.id}: {r['fix']} reverted by {r['reverted_by']}" for r in rem.get("controller_reverted", [])]
+        for h in v.history[-60:]:
+            if "self-heal" in (h.get("note") or "").lower() and "revert" in (h.get("note") or "").lower():
+                reverted.append(f"{v.id}: {h.get('note')[:80]}")
+    oldest = q.get("oldest_age_s") or 0
+    return [
+        {"id": "ALERT-1", "name": "Indicator crosses the page burn threshold",
+         "condition": "an open SEV-1 incident whose page tier fired (14.4x over 1 h AND 5 min, or 6x over 6 h AND 30 min)",
+         "window": "1 h / 5 min and 6 h / 30 min", "recovery": "the incident is resolved or the short window drops below the threshold",
+         "firing": bool(page), "evidence": [f"{v.id} {v.severity}: {v.summary[:80]}" for v in page[:4]]},
+        {"id": "ALERT-2", "name": "Worker stalls or the action queue ages",
+         "condition": "worker heartbeat older than 15 s (external worker) or oldest queued action older than 60 s",
+         "window": "continuous, checked on every read", "recovery": "heartbeat fresh and queue age under 60 s",
+         "firing": (not hb["ok"]) or oldest > 60,
+         "evidence": [f"heartbeat {hb['age_s']} s ({hb['mode']})", f"queue {q}"]},
+        {"id": "ALERT-3", "name": "A self-healing controller reverts a platform action",
+         "condition": "a GitOps controller undid a change the platform made (drift corrected / self-heal)",
+         "window": "per incident", "recovery": "the fix lands in Git and the next reconcile keeps it",
+         "firing": bool(reverted), "evidence": reverted[:4]},
+    ]
+
+
+@app.get("/platform/health", tags=["platform"])
+def platform_health():
+    rt = get_runtime()
+    alerts = _alerts_eval()
+    prev = {e.data.get("id"): e.event_type for e in rt.store.events_for("ALERTS")}
+    for a in alerts:
+        last = prev.get(a["id"])
+        if a["firing"] and last != "alert_fired":
+            rt.incidents._emit("ALERTS", "alert_fired", "platform", "monitor", a["name"], {"id": a["id"], "evidence": a["evidence"]})
+        if not a["firing"] and last == "alert_fired":
+            rt.incidents._emit("ALERTS", "alert_cleared", "platform", "monitor", a["name"], {"id": a["id"]})
+    hist = [{"id": e.data.get("id"), "type": e.event_type, "at": e.timestamp.isoformat(), "note": e.note}
+            for e in rt.store.events_for("ALERTS")][-20:]
+    ai = rt.reasoning().status()
+    chaos = _chaos()
+    degraded = []
+    if not ai.get("available"):
+        degraded.append("AI reasoning unavailable: rules fallback active")
+    if chaos.get("collector_outage"):
+        degraded.append("Collector outage: analysis labelled degraded; buffered telemetry deduplicated on recovery")
+    if not _worker_heartbeat()["ok"]:
+        degraded.append("worker stalled: API stays up and readable; queued actions resume when it returns")
+    q = rt.store.outbox_stats() if hasattr(rt.store, "outbox_stats") else {}
+    return {"instance": selftel.INSTANCE, "own_slo": selftel.own_slo(), "counts": selftel.COUNTS,
+            "worker": _worker_heartbeat(), "queue": q, "alerts": alerts, "alert_history": hist,
+            "degraded": degraded, "chaos": chaos, "exporter": selftel.exporter_status(),
+            "git": rt.git.status(), "spans": list(selftel.SPANS)[-40:], "logs": list(selftel.LOGS)[-20:]}
+
+
+class ChaosIn(BaseModel):
+    target: str = Field(..., pattern="^(llm|collector|worker|instance)$")
+    on: bool = True
+    actor: str = "operator"
+    role: str = "sre"
+
+
+@app.post("/chaos", tags=["platform"])
+def chaos(body: ChaosIn):
+    """Fault injection for the demo: LLM down, Collector outage, worker stop, kill this API instance."""
+    rt = get_runtime()
+    cur = load_settings().get("chaos", {})
+    note = ""
+    if body.target == "instance":
+        if os.environ.get("ALLOW_CHAOS") != "1":
+            raise ApiError(409, "CHAOS_DISABLED", "killing an instance is allowed only under run_local.py (ALLOW_CHAOS=1)")
+        import threading
+        rt.incidents._emit("PLATFORM", "chaos_injected", body.actor, body.role, f"{selftel.INSTANCE} killed on purpose",
+                           {"target": "instance", "instance": selftel.INSTANCE})
+        threading.Timer(0.4, lambda: os._exit(3)).start()
+        return {"killed": selftel.INSTANCE, "note": "the balancer stops routing to it within its health-check interval"}
+    if body.target == "worker":
+        f = DATA_DIR / "worker.paused"
+        if body.on:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("paused")
+        elif f.exists():
+            f.unlink()
+        note = "worker paused: actions queue up; nothing is lost" if body.on else "worker resumed: queued actions drain once"
+    else:
+        cur[{"llm": "llm_down", "collector": "collector_outage"}[body.target]] = body.on
+        save_settings({"chaos": cur})
+        note = {"llm": "LLM adapter forced down: breaker open, rules fallback, labelled degraded",
+                "collector": "Collector outage (90 s): Part II analysis runs in labelled degraded mode"}[body.target]
+        if not body.on:
+            note = f"{body.target} restored"
+    rt.incidents._emit("PLATFORM", "chaos_injected", body.actor, body.role, note, {"target": body.target, "on": body.on})
+    return {"chaos": load_settings().get("chaos", {}), "note": note}
+
+
+@app.get("/requirements", tags=["platform"])
+def requirements():
+    """What the platform does for each requirement, where to see it, and how it is labelled."""
+    R = [
+        ("R1", "Observe", "Honest SLI with visible exclusions, two paths, burn ladder", "/lab", "implemented"),
+        ("R2", "Attribute", "Object, field, change and evidence; ruled-out alternatives", "/incidents", "implemented"),
+        ("R3", "Decide", "Blast radius, amplification, severity", "/incidents", "implemented"),
+        ("R4", "Decide", "Recovery ladder with safety classification", "/incidents", "implemented"),
+        ("R5", "Remediate", "Idempotent, reversible, audited actions through the outbox", "/approvals", "implemented (cluster simulated)"),
+        ("R6", "Verify", "Verified recovery, closure by a human, budget recorded", "/incidents", "implemented"),
+        ("R7", "Collect", "OTel pipeline: processors, injected faults, outage in degraded mode", "/part2", "simulated in-process; real Collector config in stack/"),
+        ("R8", "Observe", "72 h, four tiers, resets, gaps, latency and per-merchant SLIs, exports", "/part2", "implemented"),
+        ("R9", "Correlate", "Evidence by query; trace, log and label joins; gaps; bounded queries", "/part2", "implemented"),
+        ("R10", "Attribute", "Flags x reporter; four change sources; ranking; authorship", "/part2", "implemented"),
+        ("R11", "Remediate", "Git saga: revert PR, approval + CI, merge, sync, verify, compensations", "/part2", "implemented (local Git)"),
+        ("R12", "Verify", "Cause removed vs symptom resolved; held load-shedding", "/part2", "implemented"),
+        ("R13", "Meta", "Own traces, metrics, logs, SLO, dead-man's switch, three alerts", "/platform", "implemented"),
+        ("R14", "Learn", "Calibration, post-incident review, correction reuse", "/learn", "implemented"),
+        ("R15", "Agent", "Bounded agent, typed tools, trajectory, L0-L3, take over, kill switch", "/agent", "implemented"),
+        ("R16", "Guardrails", "Input, tool, output, policy, budget; scenarios Q and R", "/agent", "implemented"),
+        ("R17", "Serve", "Two API instances behind a balancer, separate worker, shared store", "/platform", "implemented (run_local.py)"),
+    ]
+    return [{"id": r, "stage": st, "what": w, "route": ro, "label": lb} for r, st, w, ro, lb in R]

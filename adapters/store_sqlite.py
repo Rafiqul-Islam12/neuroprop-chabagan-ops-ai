@@ -171,7 +171,25 @@ class SqliteEventStore:
     def outbox_stats(self) -> dict:
         with self._lock:
             rows = self._conn.execute("SELECT status, COUNT(*) n FROM outbox GROUP BY status").fetchall()
-        return {r["status"]: r["n"] for r in rows}
+            cols = [c[1] for c in self._conn.execute("PRAGMA table_info(outbox)").fetchall()]
+            oldest = None
+            tcol = next((c for c in ("created_at", "created", "ts") if c in cols), None)
+            if tcol:
+                r = self._conn.execute(f"SELECT MIN({tcol}) t FROM outbox WHERE status='pending'").fetchone()
+                oldest = r["t"] if r else None
+        out = {r["status"]: r["n"] for r in rows}
+        if oldest:
+            try:
+                from datetime import datetime, timezone
+                t = datetime.fromisoformat(str(oldest))
+                t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+                out["oldest_age_s"] = round((datetime.now(timezone.utc) - t).total_seconds(), 1)
+            except ValueError:
+                pass
+        return out
+
+    def events_for(self, entity_id: str) -> list:
+        return self.events(entity_id)
 
     def ping(self) -> bool:
         try:
