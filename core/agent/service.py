@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from core.agent.guardrails import ProposalScreen, scan_input
+from core.agent.reflect import plan_hypotheses, reflect
 from core.agent.guards import OutputRejected, validate
 from core.agent.runner import AgentRunner, Budgets
 from core.agent.tools import ToolRegistry, ToolSpec
@@ -169,9 +170,13 @@ class AgentService:
         def emit(etype, note, data):
             self.inc._emit(inc_id, etype, "ai-agent", "agent", note, data)
 
+        att0 = view.attribution or {}
+        hyps = plan_hypotheses({"cause": att0.get("cause")})
         # keep findings visible to tools that compare them (propose_attribution)
         runner = AgentRunner(reasoning, reg, Budgets.from_dict(s["budgets"]), emit,
-                             lambda: s["level"], lambda: bool(self.settings().get("kill_switch")))
+                             lambda: s["level"], lambda: bool(self.settings().get("kill_switch")),
+                             hooks=getattr(self, "hooks", None), plan=hyps,
+                             reflect=lambda tool, out: reflect(hyps, tool, out))
         orig_next = reasoning.next_step
 
         def next_step(state):
@@ -216,7 +221,8 @@ class AgentService:
         self.critic(inc_id, result.output, known)
         self.inc._emit(inc_id, "agent_run_finished", "ai-agent", "agent", result.stop_reason,
                        {"run_id": run_id, "stop_reason": result.stop_reason, "usage": result.usage,
-                        "output": result.output, "adapter": result.adapter})
+                        "output": {**result.output, "hypotheses": hyps}, "adapter": result.adapter,
+                        "hooks": {"start": result.hooks_start, "end": result.hooks_end}})
         return result.as_dict()
 
     # ------------------------------------------------------------------ critic (verifier role)
