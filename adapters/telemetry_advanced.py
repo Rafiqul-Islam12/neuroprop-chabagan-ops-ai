@@ -37,8 +37,9 @@ def _ns(t: str | int) -> datetime:
 class AdvancedFixtures:
     """Fixture adapter for fixtures/advanced (and advanced/variants)."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, playground=None):
         self.root = Path(root)
+        self.playground = playground          # PlaygroundStore: judges' own values (what-if)
 
     def list(self) -> list[dict]:
         idx = json.loads((self.root / "advanced" / "index.json").read_text())
@@ -57,6 +58,9 @@ class AdvancedFixtures:
         return sid.upper() if len(sid) == 1 else "".join(w[0] for w in sid.split("-")).upper()
 
     def load(self, sid: str) -> AdvancedBundle:
+        if sid.startswith("PG-") and self.playground is not None:
+            from adapters.telemetry_synthetic import build
+            return build(sid, self.playground.params(sid))
         raw = json.loads(self.path(sid).read_text())
         px = self.prefix(sid)
         w = raw["window"]

@@ -439,7 +439,9 @@ class Chain:
     def attribute(self) -> dict:
         b = self.b
         mech = self._mechanisms()
-        http = [m for m in mech if m["reporter"] in ("source", "destination", "waypoint") and m["rise"] > 0]
+        # a mechanism counts only when it rose clearly above the same window a day earlier (noise is not a symptom)
+        http = [m for m in mech if m["reporter"] in ("source", "destination", "waypoint")
+                and m["rise"] > max(20, 0.5 * m["baseline_30m"])]
         top = http[0] if http else None
         mode = None
         if top:
@@ -559,6 +561,22 @@ class Chain:
             narrative = (f"{what} ({cause['id']}, {cause['source']}) explains the mechanism ({self._mode_text(mode)}). "
                          + " ".join(f"{x['id']} ruled out: {x['reason']}." for x in cands if x["verdict"] in ("ruled_out", "emergency")
                                     and x["kind"] != "read" and (x["score"] > 0 or "recency" in x["reason"]))[:500])
+        if status == "declined":
+            emerg = [x for x in cands if x["verdict"] == "emergency"]
+            if emerg:
+                status = "needs_review"
+                e = emerg[0]
+                narrative = (f"The only change that explains {self._mode_text(mode)} is {e['id']} ({e['object']} {e['field']} "
+                             f"{e['previous']} -> {e['current']}), a declared EMERGENCY change"
+                             f"{' tied to ' + e['change_record'] if e.get('change_record') else ''}. It is kept: the platform "
+                             f"will not revert a deliberate emergency fix on its own.")
+                question = f"{e['id']} is a declared emergency by {e['who']['author']}: should it stay, or be tuned with a field-level PR?"
+            else:
+                searched = ", ".join(f"{k} ({v})" for k, v in sources.items())
+                narrative = (f"Mechanism: {self._mode_text(mode)} on {upstream}. No change in the four sources ({searched}) "
+                             f"touches a field that can produce it, so the platform declines to name a cause rather than guess. "
+                             + " ".join(f"{x['id']}: {x['reason']}." for x in cands if x["verdict"] == "ruled_out")[:400])
+                question = question or f"Was {upstream} changed outside the four change sources (manual console edit, another repository)?"
         discriminator = None
         if mode in ("UO", "UO-H2"):
             app = next((m for m in mech if m["service"] == "payments-api" and m["reporter"] == "destination"), None)
@@ -627,6 +645,9 @@ class Chain:
             reason = f"field matches the mechanism ({self._mode_text(mode)}) on {upstream}"
             if mins > 60:
                 reason += f"; landed {mins / 60:.1f} h before the onset and binds only when demand peaks (delayed effect)"
+        elif mode == "GENUINE" and rel_obj and c.source in ("feature_flag", "k8s_audit") and mins > 180:
+            verdict, score = "ruled_out", 1
+            reason = f"changed {upstream} outside Git {mins / 60:.0f} h before the onset: too early to explain errors that began now"
         elif mode == "GENUINE" and rel_obj and c.source in ("feature_flag", "k8s_audit"):
             score, verdict = 6 - min(mins, 120) / 60, "cause"
             reason = (f"changed {upstream} outside Git " + (f"{mins:.0f} min before the onset" if mins >= 1 else "at the onset")
