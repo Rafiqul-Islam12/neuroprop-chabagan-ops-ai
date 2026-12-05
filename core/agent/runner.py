@@ -45,6 +45,8 @@ class RunResult:
     stop_reason: str = ""
     output: dict[str, Any] = field(default_factory=dict)
     usage: dict[str, Any] = field(default_factory=dict)
+    hooks_start: list[dict[str, Any]] = field(default_factory=list)
+    hooks_end: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -53,9 +55,11 @@ class RunResult:
 class AgentRunner:
     def __init__(self, reasoning, registry: ToolRegistry, budgets: Budgets,
                  emit: Callable[[str, str, dict], None], level: Callable[[], str],
-                 kill_switch: Callable[[], bool]):
+                 kill_switch: Callable[[], bool], hooks=None, plan=None, reflect=None):
         self.r, self.reg, self.b, self.emit = reasoning, registry, budgets, emit
         self.level, self.kill = level, kill_switch
+        self.hooks = hooks
+        self.plan, self.reflect = plan, reflect
 
     def run(self, run_id: str, context: dict[str, Any]) -> RunResult:
         res = RunResult(run_id, getattr(self.r, "name", "?"))
@@ -69,6 +73,23 @@ class AgentRunner:
                   {"run_id": run_id, "adapter": res.adapter, "level": self.level(),
                    "budgets": self.b.__dict__, "tools": [t["name"] for t in state["tools"]]})
 
+        hctx: dict[str, Any] = {"incident": context.get("id"), "run_id": run_id}
+
+        def fire(point: str, **kw) -> list[dict]:
+            if not self.hooks:
+                return []
+            hctx.update(kw)
+            return [v.as_dict() for v in self.hooks.fire(point, hctx) if v.verdict != "ok" or v.note]
+
+        res.hooks_start = fire("run_start", level=self.level())
+        if self.plan is not None:      # PLAN: competing hypotheses before the first tool
+            p0 = {"n": 0, "run_id": run_id, "tool": "plan", "args": {}, "kind": "reason", "source": "agent",
+                  "why": "write competing hypotheses before touching any tool", "guard": "pass", "latency_ms": 0,
+                  "tokens": 0, "input_digest": "", "hooks": [],
+                  "result": " | ".join(f"{h['id']}: {h['text']}" for h in self.plan),
+                  "board": [dict(h, notes=list(h["notes"])) for h in self.plan]}
+            res.steps.append(p0)
+            self.emit("agent_step", f"0. plan: {len(self.plan)} hypotheses", p0)
         for n in range(1, self.b.max_agent_steps + 1):
             if self.kill():
                 res.stop_reason = "kill switch: every incident is at L0; the agent stopped within one step"
@@ -80,13 +101,14 @@ class AgentRunner:
                 res.stop_reason = f"budget: {self.b.max_tool_calls} tool calls"
                 break
             t0 = time.monotonic()
+            pre_model = fire("pre_model", payload=json.dumps(state["observations"][-2:], default=str)[:4000])
             prop = self.r.next_step(state)
             tokens += int(prop.get("tokens", 0))
             if tokens > self.b.max_tokens:
                 res.stop_reason = f"budget: {self.b.max_tokens} tokens"
                 break
             tool, args = prop.get("tool"), prop.get("args") or {}
-            step = {"n": n, "run_id": run_id, "tool": tool, "args": args, "why": prop.get("why", ""),
+            step = {"n": n, "run_id": run_id, "tool": tool, "args": args, "why": prop.get("why", ""), "hooks": list(pre_model),
                     "source": prop.get("source", "?"), "model": prop.get("model"), "input_digest": digest(state["observations"][-2:], 200),
                     "tokens": int(prop.get("tokens", 0))}
             if tool == "finish":
@@ -101,12 +123,22 @@ class AgentRunner:
                 if seen[key] > 1:
                     raise ToolError("budget", f"{tool} with the same arguments was already called; loop detected")
                 spec = self.reg.check(tool, args, self.level())
+                pre = fire("pre_tool", tool=tool, kind=spec.kind, args=args, step=n, calls=calls,
+                           max_calls=self.b.max_tool_calls, max_steps=self.b.max_agent_steps)
+                step["hooks"] += pre
+                blocked = next((h for h in pre if h["verdict"] == "block"), None)
+                if blocked:
+                    raise ToolError("hook", f"blocked by hook {blocked['hook']}: {blocked['note']}")
                 calls += 1
                 out = spec.fn(**args) if spec.fn else {}
                 tokens += int(out.get("tokens", 0)) if isinstance(out, dict) else 0
                 step.update({"guard": "pass", "kind": spec.kind, "result": digest(out),
                              "result_source": out.get("source") if isinstance(out, dict) else None,
                              "result_model": out.get("model") if isinstance(out, dict) else None})
+                step["hooks"] += fire("post_tool", tool=tool, result=step["result"], guard="pass")
+                if self.reflect is not None:   # REFLECT: update the hypothesis board from this result
+                    step["reflect"] = self.reflect(tool, out)
+                    step["board"] = [dict(h, notes=list(h["notes"])) for h in (self.plan or [])]
                 state["findings"][tool] = out
                 state["done"].append(tool)
                 state["observations"].append({"tool": tool, "args": args, "result": digest(out, 600)})
@@ -114,6 +146,7 @@ class AgentRunner:
             except (ToolError, OutputRejected) as err:
                 rejections += 1
                 step.update({"guard": err.guard, "result": f"rejected by the {err.guard} guardrail: {err.message}"})
+                step["hooks"] = step.get("hooks", []) + fire("on_reject", tool=tool, guard=err.guard, reason=err.message)
                 state["observations"].append({"tool": tool, "rejected": err.message})
                 state["done"].append(f"rejected:{tool}")
             step["latency_ms"] = int((time.monotonic() - t0) * 1000)
@@ -125,6 +158,8 @@ class AgentRunner:
         else:
             res.stop_reason = f"budget: {self.b.max_agent_steps} steps"
 
+        res.hooks_end = fire("run_end", stop_reason=res.stop_reason,
+                             question=bool(state["findings"].get("ask_operator")))
         res.usage = {"steps": len(res.steps), "tool_calls": calls, "tokens": tokens,
                      "seconds": round(time.monotonic() - t_start, 2)}
         res.output = state["findings"].get("_final", {})

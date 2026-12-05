@@ -1,0 +1,12 @@
+# Agent lifecycle hooks (core/agent/hooks.py). Turn built-in hooks on or off here.
+# Custom hooks: put a .py file in hooks/ with a register(bus) function (see hooks/example_change_freeze.py).
+enabled:
+  - secret-redaction    # pre_model: redact keys and passwords before any model call
+  - injection-watch     # pre_model: flag instructions hidden in logs, commits, spans
+  - write-gate          # pre_tool: block write tools inside the agent loop
+  - budget-watch        # pre_tool: warn at 80% of a budget
+  - evidence-index      # post_tool: index evidence IDs for R14 evidence-path validity
+  - audit               # post_tool: tag tool calls for audit
+  - audit-reject        # on_reject: tag rejections for audit
+  - notify              # run_end: notify on-call when the agent stops early or asks a human
+custom_dir: hooks
