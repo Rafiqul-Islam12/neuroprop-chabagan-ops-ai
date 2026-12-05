@@ -20,7 +20,7 @@ def main() -> int:
     print(f"[{name}] draining the outbox (Ctrl+C to stop)", flush=True)
     data = Path(os.environ.get("DATA_DIR", "data"))
     data.mkdir(parents=True, exist_ok=True)
-    hb, paused = data / "worker.heartbeat", data / "worker.paused"
+    hb, paused = data / f"{name}.heartbeat", data / "worker.paused"
     try:
         while True:
             if paused.exists():          # chaos: worker stopped; the API stays up, work waits in the outbox

@@ -155,9 +155,11 @@ class SqliteEventStore:
                 if row is None:
                     self._conn.execute("COMMIT")
                     return None
-                self._conn.execute("UPDATE outbox SET status='processing', attempts=attempts+1, claimed_by=? "
-                                   "WHERE id=? AND status='pending'", (worker, row["id"]))
+                cur = self._conn.execute("UPDATE outbox SET status='processing', attempts=attempts+1, claimed_by=? "
+                                         "WHERE id=? AND status='pending'", (worker, row["id"]))
                 self._conn.execute("COMMIT")
+                if cur.rowcount != 1:          # another worker won the race: nothing claimed
+                    return None
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
@@ -178,6 +180,11 @@ class SqliteEventStore:
                 r = self._conn.execute(f"SELECT MIN({tcol}) t FROM outbox WHERE status='pending'").fetchone()
                 oldest = r["t"] if r else None
         out = {r["status"]: r["n"] for r in rows}
+        with self._lock:
+            by = self._conn.execute("SELECT claimed_by, COUNT(*) n FROM outbox WHERE claimed_by IS NOT NULL "
+                                    "GROUP BY claimed_by").fetchall() if "claimed_by" in cols else []
+        if by:
+            out["by_worker"] = {r["claimed_by"]: r["n"] for r in by}
         if oldest:
             try:
                 from datetime import datetime, timezone

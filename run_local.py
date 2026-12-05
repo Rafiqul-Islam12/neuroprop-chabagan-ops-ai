@@ -2,7 +2,7 @@
 
     load balancer :8080  ->  API instance api-1 :8001
                          ->  API instance api-2 :8002
-    worker (separate process, drains the shared outbox)
+    workers worker-1, worker-2 (separate processes, share one outbox safely)
     web UI :5173 (talks to the balancer)
 
     python run_local.py            # everything
@@ -63,6 +63,7 @@ http {
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-ui", action="store_true")
+    ap.add_argument("--workers", type=int, default=2, help="number of separate worker processes (default 2)")
     a = ap.parse_args()
     data = ROOT / "data"
     common = {"WORKER_MODE": "external", "ALLOW_CHAOS": "1", "DATA_DIR": str(data), "PYTHONUNBUFFERED": "1"}
@@ -71,7 +72,8 @@ def main():
         start(f"api-{i}", [PY, "-m", "uvicorn", "app.api:app", "--host", "127.0.0.1", "--port", str(port)],
               {**common, "INSTANCE_NAME": f"api-{i}"})
     time.sleep(2.5)
-    start("worker", [PY, "-m", "worker.run"], {**common, "WORKER_NAME": "worker-1"})
+    for w in range(1, a.workers + 1):
+        start(f"worker-{w}", [PY, "-m", "worker.run"], {**common, "WORKER_NAME": f"worker-{w}"})
     if shutil.which("nginx"):
         conf = nginx_conf(data)
         start("nginx", ["nginx", "-p", str(data), "-c", str(conf), "-g", "daemon off;"])
