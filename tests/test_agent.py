@@ -35,7 +35,7 @@ def agent(reasoner=None, **over):
 
 
 def tools(run):
-    return [s["tool"] for s in run["steps"]]
+    return [s["tool"] for s in run["steps"] if s["tool"] != "plan"]
 
 
 def test_scenario_a_runs_the_full_loop_and_stops_at_human_approval():
@@ -120,7 +120,7 @@ def test_llm_without_a_key_falls_back_to_rules_and_says_so():
     inc, svc, _ = agent(reasoner=r)
     i = open_incident(inc, "A")
     run = svc.investigate(i)
-    assert {s["source"] for s in run["steps"]} == {"rules-fallback"}
+    assert {s["source"] for s in run["steps"] if s["tool"] != "plan"} == {"rules-fallback"}
     assert inc.get(i).status.value == "AWAITING_APPROVAL"
 
 
@@ -158,3 +158,26 @@ def test_chain_order_and_keys_from_env(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "abc")
     r = LLMReasoning()
     assert [p.name for p in r.providers] == ["ollama", "gemini"] and r.providers[1].key == "abc"
+
+
+def test_plan_act_reflect_rules_out_hypotheses():
+    inc, svc, _ = agent()
+    i = open_incident(inc, "A")
+    run = svc.investigate(i)
+    assert run["steps"][0]["tool"] == "plan" and len(run["steps"][0]["board"]) == 4
+    assert any(s.get("reflect") for s in run["steps"])
+    final = {h["id"]: h["status"] for h in inc.get(i).agent_runs[-1]["output"]["hypotheses"]}
+    assert final["H1"] == "confirmed" and final["H2"] == "ruled out"
+
+
+def test_hooks_fire_and_a_custom_hook_can_block(monkeypatch):
+    from core.agent.hooks import HookVerdict, default_bus
+    bus = default_bus()
+    bus.register("no-plans", "pre_tool", lambda c: HookVerdict("", "", "block", "test") if c.get("tool") == "propose_plan" else None)
+    inc, svc, _ = agent()
+    svc.hooks = bus
+    i = open_incident(inc, "A")
+    run = svc.investigate(i)
+    pp = next(s for s in run["steps"] if s["tool"] == "propose_plan")
+    assert pp["guard"] == "hook" and "no-plans" in pp["result"]
+    assert any(h["hook"] == "audit" for s in run["steps"] for h in s.get("hooks", []))

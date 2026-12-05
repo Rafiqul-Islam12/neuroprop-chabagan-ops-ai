@@ -62,7 +62,7 @@ Home lists R1-R17 with links. **Judge tour** walks through every "judges should 
 | Page | Shows |
 |---|---|
 | Command center, SLI lab | R1-R3 on A-H, objective slider, exclusions |
-| Part II lab | the eight-stage chain on I-Q and variants: R7-R12 |
+| Forensics lab | the eight-stage chain on I-Q and variants: R7-R12 |
 | Incidents | lifecycle, attribution, Git saga, critic, post-incident review |
 | AI agent | trajectory replay, agent team, take over, R drill |
 | Guardrails | five layers with counts, scenario Q and R |
@@ -95,6 +95,16 @@ Home lists R1-R17 with links. **Judge tour** walks through every "judges should 
 ### Use a real model (optional)
 
 Copy `.env.example` to `.env` and set any of: `GROQ_API_KEY` (console.groq.com), `GEMINI_API_KEY` (aistudio.google.com), or install Ollama and run `ollama pull llama3.2:3b` for an offline model. All three are free. Restart the API, then choose **LLM** in Control panel; it shows which model in the chain is answering. Never commit `.env`.
+
+## What-if playground: test with your own values
+
+Besides the 18 scenarios, **What-if playground** (menu: Prove it) lets anyone enter their own values: the failure mechanism (pool overflow, outlier ejection, upstream database, slow only, nothing wrong), how many payments fail and for how long, the change (Git commit, feature flag or kubectl patch; field, old and new value, minutes before the onset, author and merger, declared emergency), decoys (an app deploy, an unrelated recent commit), and hard cases (injected text in a commit and a log line, traces missing, Git history rewritten, a scrape gap, a merchant failing inside a healthy aggregate, Argo CD or Flux). `adapters/telemetry_synthetic.py` builds 72 h of telemetry and change events from those values in the same shape as the fixtures; the core does not know the data is synthetic. "Open incident + run the agent" then runs the full platform: incident, agent with hypothesis board and hooks, guardrails, critic and the Git saga. API: `GET /playground/defaults`, `POST /playground/run`.
+
+## Agent: plan → act → reflect, hooks, workers
+
+* **Plan → act → reflect** (`core/agent/reflect.py`): before the first tool the agent writes four competing hypotheses (config change, application deploy, upstream dependency, load shedding). After every tool it reflects: each hypothesis is supported, weakened, confirmed or ruled out, with the reason. The AI agent page shows the Hypothesis board changing step by step.
+* **Lifecycle hooks** (`core/agent/hooks.py`): six hook points in every run — `run_start`, `pre_model`, `pre_tool`, `post_tool`, `on_reject`, `run_end`. Built-in hooks: secret-redaction, injection-watch, write-gate (blocks write tools inside the loop), budget-watch, evidence-index, audit, audit-reject, notify (Notification port: `data/notifications.jsonl`, optional Slack/Discord webhook via `NOTIFY_WEBHOOK_URL`). Turn them on or off in `config/hooks.yaml`; add your own in `hooks/` with a `register(bus)` function (example: `hooks/example_change_freeze.py`, enabled with `CHANGE_FREEZE=1`). A `pre_tool` hook can block a step; the trajectory records which hooks ran and what they said.
+* **Workers**: `python run_local.py` starts two workers by default (`--workers N`). Each claims outbox items with `BEGIN IMMEDIATE` and a conditional update, so two workers never take the same action; each has its own heartbeat (dead-man's switch) shown on Platform health.
 
 ## Architecture
 

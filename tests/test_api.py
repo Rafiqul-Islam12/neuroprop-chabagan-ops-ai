@@ -111,7 +111,7 @@ def test_agent_runs_on_replay_and_kill_switch_stops_it(client):
     r = client.post("/scenarios/A/replay", json={}).json()
     assert r["agent_run"]["stop_reason"] == "finished"
     assert r["incident"]["status"] == "AWAITING_APPROVAL"
-    tools = [s["tool"] for s in r["incident"]["agent_runs"][-1]["steps"]]
+    tools = [s["tool"] for s in r["incident"]["agent_runs"][-1]["steps"] if s["tool"] != "plan"]
     assert "interpret_logs" in tools and "judge_intent" in tools and "propose_plan" in tools
     client.put("/agent/settings", json={"kill_switch": True})
     g = client.post("/scenarios/G/replay", json={}).json()
@@ -124,7 +124,7 @@ def test_llm_without_key_falls_back_and_says_so(client, monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "")
     client.put("/agent/settings", json={"adapter": "llm", "auto_investigate": True})
     r = client.post("/scenarios/D/replay", json={}).json()
-    sources = {s["source"] for s in r["incident"]["agent_runs"][-1]["steps"]}
+    sources = {s["source"] for s in r["incident"]["agent_runs"][-1]["steps"] if s["tool"] != "plan"}
     assert sources == {"rules-fallback"}
     assert client.get("/ready").json()["degraded"]
 
