@@ -36,10 +36,11 @@ export default function Platform() {
           <div className="text-xs text-muted">objective {s.objective * 100}% · p95 {s.p95_ms} ms (≤ {s.latency_objective_ms}) · {s.requests} req / {s.window_minutes} min</div>
           <div className="mt-1 text-[10px] text-faint">{s.method}</div>
         </Card>
-        <Card title="Worker (dead-man's switch)" right={<Badge tone={h.worker.ok ? "green" : "coral"}>{h.worker.ok ? "alive" : "stalled"}</Badge>}>
+        <Card title={`Workers (${h.worker.count ?? 0} alive, dead-man's switch)`} right={<Badge tone={h.worker.ok ? "green" : "coral"}>{h.worker.ok ? "alive" : "stalled"}</Badge>}>
           <div className="flex items-center gap-2 text-sm"><HeartPulse className={h.worker.ok ? "leaf-pulse text-tea" : "text-coral"} /> {h.worker.mode} · heartbeat {h.worker.age_s ?? "–"} s</div>
           <div className="mt-1 text-xs text-muted">{h.worker.detail}</div>
-          <div className="mt-1 text-xs">queue: {Object.entries(h.queue || {}).map(([k, v]) => `${k} ${v}`).join(" · ") || "empty"}</div>
+          {h.worker.workers?.map((w: any) => <div key={w.name} className="flex items-center gap-2 text-xs"><span className={cx("h-2 w-2 rounded-full", w.ok ? "bg-tea" : "bg-coral")} />{w.name} · {w.age_s} s{h.queue?.by_worker?.[w.name] ? ` · ${h.queue.by_worker[w.name]} actions` : ""}</div>)}
+          <div className="mt-1 text-xs">queue: {Object.entries(h.queue || {}).filter(([k]) => k !== "by_worker").map(([k, v]) => `${k} ${v}`).join(" · ") || "empty"}</div>
         </Card>
         <Card title="Self-telemetry">
           <div className="grid grid-cols-2 gap-1 text-xs">{Object.entries(h.counts).map(([k, v]: any) => <div key={k} className="rounded bg-surface2 p-1.5"><div className="text-faint">{k.replace("_", " ")}</div><b>{v}</b></div>)}</div>

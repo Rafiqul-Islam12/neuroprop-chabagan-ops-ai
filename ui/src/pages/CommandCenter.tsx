@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, CheckCircle2, Play, ShieldAlert, Split, XCircle } from "lucide-react";
+import { ArrowRight, CheckCircle2, Play, ShieldAlert, SlidersHorizontal, Split, XCircle } from "lucide-react";
 import { api, ApiErr, burnX, objectiveLabel, observeUrl, pct, post } from "../api";
 import { Badge, Button, Card, ErrorBox, Loading, OkBox, SeverityBadge, Spinner, Stat } from "../components/ui";
 import { useApp } from "../App";
@@ -126,6 +126,7 @@ export default function CommandCenter() {
                     {busy === id ? <Spinner /> : <Play size={14} />} Replay
                   </Button>
                   <Button variant="ghost" onClick={() => nav(`/scenarios/${id}`)}>Analyse <ArrowRight size={14} /></Button>
+                  <Link to={`/playground?like=${id}`} title="Try a scenario like this with your own values"><Button variant="ghost"><SlidersHorizontal size={14} /> My values</Button></Link>
                 </div>
               </div>
             );

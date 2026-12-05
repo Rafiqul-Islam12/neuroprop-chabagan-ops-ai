@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, CircleSlash, FileDiff, Info, Play, Save, Split } from "lucide-react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { AlertTriangle, CheckCircle2, CircleSlash, FileDiff, Info, Play, Save, SlidersHorizontal, Split } from "lucide-react";
 import { api, ApiErr, bst, burnX, num, objectiveLabel, observeUrl, pct, post, put } from "../api";
 import { Badge, Bar, Button, Card, cx, ErrorBox, Loading, OkBox, Segmented, Spinner } from "../components/ui";
 import { useApp } from "../App";
@@ -112,6 +112,7 @@ export default function ScenarioView() {
           <p className="text-sm text-muted">Window {bst(data.window.start)} → {bst(data.window.end)} · {num(data.window.rps)} req/s · measured at gateway-edge</p>
         </div>
         <div className="flex gap-2">
+          <Link to={`/playground?like=${id}`}><Button variant="ghost"><SlidersHorizontal size={14} /> Try with my values</Button></Link>
           <Button onClick={saveConfig} disabled={busy}><Save size={14} /> Save as configuration</Button>
           <Button variant="primary" onClick={replay} disabled={busy}>{busy ? <Spinner /> : <Play size={14} />} Replay into platform</Button>
         </div>

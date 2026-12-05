@@ -18,6 +18,7 @@ import Platform from "./pages/Platform";
 import Learn from "./pages/Learn";
 import Guardrails from "./pages/Guardrails";
 import JudgeTour from "./pages/JudgeTour";
+import Playground from "./pages/Playground";
 
 export const ROLES = [
   { id: "sre", label: "SRE on call", actor: "sre-demo" },
@@ -44,7 +45,7 @@ const NAV: { group: string; items: { to: string; label: string; icon: any; end?:
   ] },
   { group: "Incidents", items: [
     { to: "/command", label: "Command center (A-H)", icon: LayoutDashboard },
-    { to: "/part2", label: "Part II lab (I-Q)", icon: Layers },
+    { to: "/part2", label: "Forensics lab (I-Q)", icon: Layers },
     { to: "/incidents", label: "Incidents", icon: Siren },
     { to: "/approvals", label: "Approvals", icon: Hand },
   ] },
@@ -53,6 +54,7 @@ const NAV: { group: string; items: { to: string; label: string; icon: any; end?:
     { to: "/guardrails", label: "Guardrails", icon: ShieldCheck, ai: true },
   ] },
   { group: "Prove it", items: [
+    { to: "/playground", label: "What-if playground", icon: SlidersHorizontal },
     { to: "/lab", label: "Scenario lab (A-R)", icon: FlaskConical },
     { to: "/scenarios/A", label: "SLI lab", icon: Gauge },
     { to: "/learn", label: "Learn", icon: GraduationCap },
@@ -141,6 +143,7 @@ export default function App() {
               <Route path="/learn" element={<Learn />} />
               <Route path="/guardrails" element={<Guardrails />} />
               <Route path="/judge" element={<JudgeTour />} />
+              <Route path="/playground" element={<Playground />} />
               <Route path="/scenarios/:id" element={<ScenarioView />} />
               <Route path="/incidents" element={<Incidents />} />
               <Route path="/incidents/:id" element={<IncidentDetail />} />

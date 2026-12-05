@@ -6,6 +6,27 @@ import { Badge, Bar, Button, Card, cx, Empty, ErrorBox, Loading, OkBox, Severity
 import { useApp } from "../App";
 import { CriticCard, InjectionCallout } from "../components/part2";
 
+const HSTAT: Record<string, string> = { open: "gray", supported: "violet", weakened: "amber", confirmed: "green", "ruled out": "coral" };
+
+function HypothesisBoard({ steps, shown }: { steps: any[]; shown: number }) {
+  const vis = steps.slice(0, Math.min(shown, steps.length));
+  const last = [...vis].reverse().find((s) => s.board);
+  if (!last) return null;
+  return (
+    <Card title="Hypothesis board: plan → act → reflect" subtitle={`after step #${last.n} (${last.tool}). The agent writes competing hypotheses first, then each tool result supports, weakens or rules them out.`}>
+      <div className="grid gap-2 md:grid-cols-2">
+        {last.board.map((h: any) => (
+          <div key={h.id} className={cx("rounded-xl border p-3 transition", h.status === "confirmed" ? "border-tea bg-tea/10" : h.status === "ruled out" ? "border-line opacity-60" : h.status === "supported" ? "border-violet/50 bg-violet/5" : "border-line")}>
+            <div className="flex items-center gap-2"><b className="font-mono">{h.id}</b><Badge tone={HSTAT[h.status] || "gray"}>{h.status}</Badge></div>
+            <div className={cx("mt-1 text-sm", h.status === "ruled out" && "line-through")}>{h.text}</div>
+            <div className="mt-0.5 text-[11px] text-faint">test: {h.test}</div>
+            {h.notes?.length > 0 && <div className="mt-1 text-xs text-muted">latest: {h.notes[h.notes.length - 1]}</div>}
+          </div>))}
+      </div>
+    </Card>
+  );
+}
+
 function AgentTeam({ inc, run }: { inc: any; run: any }) {
   const lanes = [
     { t: "Triage", d: "Observe stage opens the incident and sets severity", who: "rules", done: !!inc },
@@ -77,6 +98,9 @@ function StepCard({ s, open, onToggle }: { s: any; open: boolean; onToggle: () =
           <span className="ml-auto text-xs text-faint">{s.latency_ms} ms{s.tokens ? ` · ${s.tokens} tok` : ""}</span>
         </button>
         {s.why && <div className="mt-1 pl-6 text-sm text-muted">{s.why}</div>}
+        {s.reflect?.length > 0 && <div className="mt-1 space-y-0.5 pl-6">{s.reflect.map((r: string, i: number) => <div key={i} className="text-xs text-violet">↻ reflect: {r}</div>)}</div>}
+        {s.hooks?.length > 0 && <div className="mt-1 flex flex-wrap gap-1 pl-6">{s.hooks.map((h: any, i: number) => (
+          <span key={i} title={h.note}><Badge tone={h.verdict === "block" ? "coral" : h.verdict === "flag" ? "amber" : "gray"}>hook {h.point}: {h.hook}{h.verdict !== "ok" ? ` (${h.verdict})` : ""}</Badge></span>))}</div>}
         {open && (
           <div className="mt-2 grid gap-2 pl-6 md:grid-cols-2">
             <div><div className="text-[11px] text-faint">arguments</div><pre className="max-h-40 overflow-auto rounded bg-surface p-2 font-mono text-[11px] text-muted">{JSON.stringify(s.args, null, 2)}</pre></div>
@@ -274,6 +298,7 @@ export default function AgentConsole() {
             </Card>
           )}
 
+          {run && <HypothesisBoard steps={steps} shown={shown} />}
           {run && (
             <Card title="Trajectory" subtitle="Replay the run step by step. Click a step to see its arguments and the result it got back."
               right={<div className="flex gap-2">

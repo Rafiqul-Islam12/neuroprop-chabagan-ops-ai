@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Layers, Play, Search } from "lucide-react";
+import { Layers, Play, Search, SlidersHorizontal } from "lucide-react";
 import { api, ApiErr, post } from "../api";
 import { Badge, Button, Card, cx, ErrorBox, Loading, OkBox, Spinner } from "../components/ui";
 import { AnalysisView } from "../components/part2";
@@ -35,10 +35,13 @@ export default function Part2() {
     <div className="mx-auto max-w-7xl space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight"><Layers className="text-tea" /> Part II lab: 72 hours, eight stages</h1>
+          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight"><Layers className="text-tea" /> Forensics lab: 72 hours, eight stages</h1>
           <p className="text-sm text-muted">Each fixture is three days of 1-minute counters, OTLP traces and logs, and change events from Git, GitOps, Kubernetes audit and feature flags.</p>
         </div>
-        {sid && <Button variant="primary" onClick={replay} disabled={busy}>{busy ? <Spinner /> : <Play size={14} />} Open incident + run the agent</Button>}
+        {sid && <div className="flex gap-2">
+          <Link to={`/playground?like=${sid}`}><Button variant="ghost"><SlidersHorizontal size={14} /> Try with my values</Button></Link>
+          <Button variant="primary" onClick={replay} disabled={busy}>{busy ? <Spinner /> : <Play size={14} />} Open incident + run the agent</Button>
+        </div>}
       </div>
       <ErrorBox err={err} />
       {ok && (

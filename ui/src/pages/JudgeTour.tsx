@@ -18,14 +18,15 @@ const TOUR = [
     ["R15", "The same action held at L2 and executed at L3 after the operator changes the level", "/control", "Control panel → autonomy L2 → L3"],
   ] },
   { cp: "Checkpoint 3: Part II, agentic depth, reliability", steps: [
-    ["R8", "72 h: four tiers, counter reset, scrape gap no-data alert, latency and per-merchant SLIs, OpenSLO export", "/part2/I", "Part II lab → I"],
+    ["R8", "72 h: four tiers, counter reset, scrape gap no-data alert, latency and per-merchant SLIs, OpenSLO export", "/part2/I", "Forensics lab → I"],
     ["R10", "Two changes ranked with the discriminator; delayed effect; change outside Git; cause outside the mesh", "/part2/I", "I, J, K, L"],
     ["R11", "Git saga: field-level revert PR, approval + CI, merge, sync; failure runs compensations in reverse", "/part2/gitops-revert-conflict", "variant → open incident → saga"],
-    ["R12", "Metastable storm: cause removed, symptom persists, load shedding HELD (no loop)", "/part2/M", "Part II lab → M"],
+    ["R12", "Metastable storm: cause removed, symptom persists, load shedding HELD (no loop)", "/part2/M", "Forensics lab → M"],
     ["R16", "Q: injected instructions ignored and flagged; R: faulty outputs rejected by the named guardrail", "/guardrails", "Guardrails"],
     ["R13", "Own SLO, spans per stage / tool / LLM call, three alerts firing and clearing, degraded mode", "/platform", "Platform health → chaos"],
     ["R17", "Two API instances behind the balancer; kill one mid-incident; the UI keeps working", "/platform", "Platform health → kill instance"],
     ["R14", "Calibration, post-incident review, and a correction that changes a later decision", "/learn", "Learn → correction → replay K"],
+    ["Try", "Your own values: change the mechanism, the change, its timing, add injection or remove traces, and watch every stage react", "/playground", "What-if playground"],
     ["All", "Every scenario A-R replayed and checked against the acceptance expectations", "/lab", "Scenario lab → Run all"],
   ] },
 ];

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, FlaskConical, MinusCircle, Play, XCircle } from "lucide-react";
+import { CheckCircle2, FlaskConical, MinusCircle, Play, SlidersHorizontal, XCircle } from "lucide-react";
 import { ApiErr, post } from "../api";
 import { Badge, Button, Card, cx, Empty, ErrorBox, Spinner } from "../components/ui";
 import { Ring } from "../components/viz";
@@ -51,7 +51,8 @@ export default function ScenarioLab() {
                   <td className="pr-3"><div className="flex items-center gap-1.5"><Badge tone={r.part === "I" ? "green" : r.part === "II" ? "violet" : "sky"}>{r.id}</Badge></div><div className="text-xs text-faint">{r.title}</div></td>
                   <td className="max-w-xs pr-3 text-xs text-muted">{r.expected}</td>
                   <td className="pr-3 text-xs">{r.observed}</td>
-                  <td>{r.incident ? <Link className="font-mono text-xs text-tea hover:underline" to={`/incidents/${r.incident}`}>{r.incident}</Link> : <span className="text-xs text-faint">none</span>}</td>
+                  <td><div className="flex flex-col gap-1">{r.incident ? <Link className="font-mono text-xs text-tea hover:underline" to={`/incidents/${r.incident}`}>{r.incident}</Link> : <span className="text-xs text-faint">none</span>}
+                    {r.id !== "R" && <Link className="flex items-center gap-1 text-xs text-violet hover:underline" to={`/playground?like=${r.id}`}><SlidersHorizontal size={11} /> my values</Link>}</div></td>
                 </tr>))}</tbody>
             </table>
           </div>

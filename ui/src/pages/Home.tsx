@@ -48,6 +48,7 @@ export default function Home() {
               <Link to="/judge"><button className="flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-[#0E4028] shadow hover:bg-white/90"><Compass size={16} /> Start the judge tour</button></Link>
               <Link to="/agent"><button className="flex items-center gap-2 rounded-xl bg-[#704CDC] px-4 py-2.5 text-sm font-semibold text-white shadow hover:bg-[#5f3fc4]"><Bot size={16} /> Watch the AI agent</button></Link>
               <Link to="/lab"><button className="flex items-center gap-2 rounded-xl border border-white/40 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10"><FlaskConical size={16} /> Run all 18 scenarios</button></Link>
+              <Link to="/playground"><button className="flex items-center gap-2 rounded-xl border border-white/40 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10"><Wrench size={16} /> Try your own values</button></Link>
             </div>
           </div>
           <div className="hidden justify-center md:flex"><TeaLeaf size={230} /></div>

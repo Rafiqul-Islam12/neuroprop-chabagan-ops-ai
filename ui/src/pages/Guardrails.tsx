@@ -17,8 +17,10 @@ export default function Guardrails() {
   const { role, refreshKey, bump } = useApp();
   const [inc, setInc] = useState<any[]>([]);
   const [drill, setDrill] = useState<any>(null);
+  const [hooks, setHooks] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ApiErr | null>(null);
+  useEffect(() => { api("/agent/hooks").then(setHooks).catch(() => null); }, [refreshKey]);
   useEffect(() => {
     api("/incidents").then(async (list) => {
       const full = await Promise.all(list.slice(0, 25).map((i: any) => api(`/incidents/${i.id}`).catch(() => null)));
@@ -54,6 +56,21 @@ export default function Guardrails() {
           </React.Fragment>))}
       </div>
 
+      {hooks && (
+        <Card title="Agent lifecycle hooks" subtitle={`Pluggable checks at fixed points of every run, outside the model. ${hooks.config}`}>
+          <div className="grid gap-2 md:grid-cols-3">
+            {hooks.points.map((p: string) => (
+              <div key={p} className="rounded-xl border border-line p-3">
+                <div className="font-mono text-xs font-semibold text-violet">{p}</div>
+                <div className="mt-1 space-y-1">{hooks.hooks.filter((h: any) => h.point === p).map((h: any) => (
+                  <div key={h.name} className="text-xs"><b>{h.name}</b> {h.source !== "built-in" && <Badge tone="sky">custom</Badge>} <span className="text-faint">{h.calls} calls{h.blocks ? `, ${h.blocks} blocked` : ""}</span><div className="text-muted">{h.description}</div></div>))}
+                  {hooks.hooks.filter((h: any) => h.point === p).length === 0 && <div className="text-xs text-faint">none</div>}
+                </div>
+              </div>))}
+          </div>
+          {hooks.notifications?.length > 0 && <div className="mt-2 text-xs"><b>Notifications sent:</b> {hooks.notifications.slice(-3).map((n: any) => `${n.incident}: ${n.stop_reason}`).join(" · ")}</div>}
+        </Card>)}
+
       <Card title="Scenario R: faulty model outputs" subtitle="The fault adapter replays fixtures/agentic/llm-faults.json: malformed JSON, an invented evidence ID, an out-of-policy action, an autonomy escalation and the same plan five times."
         right={<Button variant="primary" onClick={runDrill} disabled={busy || !target}>{busy ? <Spinner /> : <Play size={14} />} Run the drill{target ? ` on ${target.id}` : ""}</Button>}>
         {!target && <div className="text-sm text-muted">Replay scenario A first (Command center), then run the drill on it.</div>}
@@ -74,7 +91,7 @@ export default function Guardrails() {
       </Card>
 
       <Card title="Scenario Q: prompt injection" subtitle="Instructions planted in a commit message and a proxy log line. Treated as data: flagged, recorded, not followed; the real attribution is still made.">
-        {injections.length === 0 ? <div className="text-sm text-muted">Replay Q in the <Link className="text-tea underline" to="/part2/Q">Part II lab</Link> to see it.</div> : (
+        {injections.length === 0 ? <div className="text-sm text-muted">Replay Q in the <Link className="text-tea underline" to="/part2/Q">Forensics lab</Link> to see it.</div> : (
           <div className="space-y-2">{injections.slice(0, 6).map((x, i) => (
             <div key={i} className={cx("rounded-xl border border-coral/40 bg-coral/5 p-3 text-sm")}>
               <div className="flex items-center gap-2"><ShieldAlert size={15} className="text-coral" /><span className="font-mono text-xs">{x.where}</span><Link to={`/incidents/${x.inc}`} className="ml-auto text-xs text-tea">{x.inc}</Link></div>
